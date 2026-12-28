@@ -11,6 +11,7 @@
  * - ~300 ms pre-peak convergenceNodes hints and peakTension [0..1]
  */
 
+import { spikeBoss } from './boss';
 import { awardScore } from './scoring';
 import { WORLD_CONSTANTS, type BellState, type EnemyState, type SimState } from './types';
 import type { WaveField } from './waveField';
@@ -205,24 +206,9 @@ export function triggerRogueSpike(
 
     const falloff = Math.max(0.45, 1.0 - d / (launchRadius + e.radius + 0.01));
 
-    // Boss shutters only crack from Triad or heavy rear hits; still stagger/flash on spike
+    // The boss is anchored: strong spikes hurt it, weak ones only glint
     if (e.type === 'boss') {
-      e.hitFlash = 0.8;
-      if (clampedStrength >= 1.1) {
-        // Check if spike is behind the rotating shutter front arc
-        const angleToSpike = Math.atan2(sz - e.z, sx - e.x);
-        let rel = angleToSpike - e.bossShutterAngle;
-        while (rel > Math.PI) rel -= Math.PI * 2;
-        while (rel < -Math.PI) rel += Math.PI * 2;
-        if (Math.abs(rel) > 1.25) {
-          const brokenIdx = e.bossShuttersBroken.findIndex((b) => !b);
-          if (brokenIdx >= 0) {
-            e.bossShuttersBroken[brokenIdx] = true;
-            state.events.bossShutterCracked = brokenIdx;
-            e.hp = Math.max(0, e.hp - 1);
-          }
-        }
-      }
+      spikeBoss(state, e, clampedStrength);
       continue;
     }
 

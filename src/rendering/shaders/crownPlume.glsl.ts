@@ -164,7 +164,8 @@ void main() {
   float alpha = clamp(solid * lifeAlpha * mix(0.22 + 0.62 * foam, 0.94, jet) * smoothstep(0.0, 0.05, h), 0.0, 0.96);
   if (alpha < 0.015) discard;
 
-  gl_FragColor = vec4(litColor * alpha, alpha);
+  if (any(isnan(litColor)) || any(isinf(litColor))) discard;
+  gl_FragColor = vec4(min(litColor, vec3(60.0)) * alpha, alpha);
 }
 `;
 

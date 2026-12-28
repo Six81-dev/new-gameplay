@@ -203,6 +203,78 @@ const HUD_CSS = `
   background: rgba(230, 179, 102, 0.28);
 }
 
+/* ---- Boss health + what to do next ---- */
+.antinode-boss {
+  position: absolute;
+  top: calc(max(14px, var(--an-safe-top) + 10px) + 62px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(400px, 90vw);
+  padding: 9px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: rgba(14, 17, 22, 0.66);
+  border: 1px solid var(--an-bronze-hair);
+  border-radius: 3px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.antinode-boss-name {
+  font-family: var(--an-serif);
+  font-size: 0.86rem;
+  letter-spacing: 0.14em;
+  color: var(--an-ivory);
+}
+
+.antinode-boss-pips {
+  display: flex;
+  gap: 5px;
+}
+
+.antinode-boss-pip {
+  width: 30px;
+  height: 6px;
+  border: 1px solid var(--an-bronze-hair);
+  background: transparent;
+}
+
+.antinode-boss-pip.full {
+  background: var(--an-amber);
+}
+
+.antinode-boss-pip.shield {
+  background: #86acd0;
+}
+
+.antinode-boss-hint {
+  font-family: var(--an-sans);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: rgba(236, 228, 212, 0.92);
+}
+
+@media (min-width: 760px) {
+  .antinode-boss {
+    top: max(14px, calc(var(--an-safe-top) + 10px));
+  }
+}
+
+@media (max-height: 480px) {
+  .antinode-boss {
+    top: max(10px, calc(var(--an-safe-top) + 6px));
+    left: 40%;
+    width: min(300px, 35vw);
+    padding: 6px 10px 7px;
+    gap: 4px;
+  }
+  .antinode-boss-name {
+    display: none;
+  }
+}
+
 .antinode-corner-right {
   display: flex;
   align-items: center;
@@ -1172,6 +1244,12 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       </div>
     </div>
 
+    <div class="antinode-boss antinode-hidden" data-el="boss" role="status">
+      <div class="antinode-boss-name">Tidal Automaton</div>
+      <div class="antinode-boss-pips" data-el="bossPips"></div>
+      <div class="antinode-boss-hint" data-el="bossHint"></div>
+    </div>
+
     <div class="antinode-onboard antinode-hidden" data-el="onboard"></div>
 
     <div class="antinode-title-overlay antinode-hidden" data-el="titleOverlay">
@@ -1314,6 +1392,10 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
   const multEl = q<HTMLElement>('[data-el="mult"]');
   const gradeEl = q<HTMLElement>('[data-el="grade"]');
   const triadEl = q<HTMLElement>('[data-el="triad"]');
+  const bossEl = q<HTMLElement>('[data-el="boss"]');
+  const bossPips = q<HTMLElement>('[data-el="bossPips"]');
+  const bossHint = q<HTMLElement>('[data-el="bossHint"]');
+  let lastBossKey = '';
   const waveEl = q<HTMLElement>('[data-el="wave"]');
   const moodEl = q<HTMLElement>('[data-el="mood"]');
   const clusterBtn = q<HTMLButtonElement>('[data-el="clusterBtn"]');
@@ -1636,6 +1718,27 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
     }
   }
 
+  function updateBoss(state: SimState, isTouch: boolean): void {
+    const boss = state.phase === 'playing' ? state.enemies.find((e) => e.alive && e.type === 'boss') : undefined;
+    const shutters = boss ? boss.bossShuttersBroken.filter((b) => !b).length : 0;
+    const key = boss ? `${boss.hp}|${shutters}|${isTouch}` : '';
+    if (key === lastBossKey) return;
+    lastBossKey = key;
+    bossEl.classList.toggle('antinode-hidden', !boss);
+    if (!boss) return;
+    // Shutters sit on the last pips, so they visibly go first
+    bossPips.innerHTML = Array.from({ length: boss.maxHp }, (_, i) => {
+      const cls = i >= boss.hp ? '' : i >= boss.hp - shutters ? ' full shield' : ' full';
+      return `<span class="antinode-boss-pip${cls}"></span>`;
+    }).join('');
+    bossPips.setAttribute('aria-label', `${boss.hp} of ${boss.maxHp} health`);
+    const spike = isTouch ? 'Hold beside it and lift' : 'Hold and release beside it';
+    bossHint.textContent =
+      shutters > 0
+        ? `${spike} on a crest to raise a spike. Each hit breaks a shutter (${shutters} left).`
+        : 'Core exposed! Spikes, launched enemies, flung mines or a I, IV, V triad all finish it.';
+  }
+
   function triggerCollarFlare(): void {
     pointerRing.classList.remove('flare');
     // Force clean animation restart
@@ -1850,6 +1953,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       }
 
       updateOnboarding(state, isTouch, portrait);
+      updateBoss(state, isTouch);
     },
 
     getTouchZones(): TouchZoneHitbox[] {

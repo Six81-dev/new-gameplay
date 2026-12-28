@@ -201,6 +201,11 @@ export interface EnemyState {
   bossShutterAngle: number;
   bossShuttersBroken: [boolean, boolean, boolean];
   bossSurgeTimer: number;
+  bossRecoverTimer?: number;
+  /** Time left in which a spike counts as raised by the player's plunge. */
+  bossPlungeTimer?: number;
+  bossEscortTimer?: number;
+  bossEscortCount?: number;
   hitFlash: number;
   alive: boolean;
 }

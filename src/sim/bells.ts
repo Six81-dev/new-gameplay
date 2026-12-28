@@ -7,6 +7,7 @@
  * Harmonics: D2 = 73.42 Hz [I], G2 = 98.00 Hz [IV], A2 = 110.00 Hz [V].
  */
 
+import { findBoss, hitBoss } from './boss';
 import { awardScore } from './scoring';
 import { WORLD_CONSTANTS, type BellState, type SimState, type TriadDegree, type Vec3 } from './types';
 
@@ -216,19 +217,8 @@ export function strikeBell(
         b.angVel += (i % 2 === 0 ? 1 : -1) * 2.4;
       }
 
-      // Crack one intact Tidal Boss shutter if present
-      for (let i = 0; i < state.enemies.length; i++) {
-        const e = state.enemies[i];
-        if (e && e.alive && e.type === 'boss') {
-          const idx = e.bossShuttersBroken.findIndex((broken) => !broken);
-          if (idx >= 0) {
-            e.bossShuttersBroken[idx] = true;
-            e.hitFlash = 1.0;
-            e.staggerTimer = Math.max(e.staggerTimer, 1.2);
-            state.events.bossShutterCracked = idx;
-          }
-        }
-      }
+      const boss = findBoss(state);
+      if (boss) hitBoss(state, boss, 2, true);
     }
   } else if (bell.degree === 'I') {
     // Re-anchoring cleanly on tonic I restarts sequence at IV

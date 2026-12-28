@@ -16,7 +16,7 @@ import { loadActionShots } from './rendering/actionShots';
 import { RenderInterpolator } from './rendering/renderInterpolator';
 import { getDailySeed, hashState, formatStateHash } from './sim/prng';
 import { loadLeaderboard, saveLeaderboardEntry } from './sim/scoring';
-import { createInitialSimState, startMode, stepSim } from './sim/stepSim';
+import { createInitialSimState, startMode, startWaveDirect, stepSim } from './sim/stepSim';
 import {
   WORLD_CONSTANTS,
   createEmptyInputFrame,
@@ -72,6 +72,9 @@ async function bootstrap(): Promise<void> {
     throw new Error('ANTINODE root elements (#game-canvas, #hud-root) missing.');
   }
 
+  /** `?wave=8` jumps straight to a trial wave for practice; those runs are not saved to the leaderboard. */
+  const practiceWave = Math.min(8, Math.floor(Number(new URLSearchParams(window.location.search).get('wave')) || 1));
+  let practiceRun = false;
   let dailySeed = getDailySeed();
   const state: SimState = createInitialSimState('trials', dailySeed);
   let leaderboard: LeaderboardEntry[] = loadLeaderboard();
@@ -143,6 +146,7 @@ async function bootstrap(): Promise<void> {
     dailySeed = getDailySeed();
     engine.resetCameraRig();
     startMode(state, state.mode, state.mode === 'endless' ? dailySeed : undefined);
+    if (practiceRun) startWaveDirect(state, practiceWave);
     interpolator.reset();
     engine.setMood(state.mood);
     lastSavedPhaseKey = '';
@@ -160,6 +164,8 @@ async function bootstrap(): Promise<void> {
     dailySeed = getDailySeed();
     engine.resetCameraRig();
     startMode(state, mode, mode === 'endless' ? dailySeed : undefined);
+    practiceRun = mode === 'trials' && practiceWave > 1;
+    if (practiceRun) startWaveDirect(state, practiceWave);
     interpolator.reset();
     engine.setMood(state.mood);
     lastSavedPhaseKey = '';
@@ -415,8 +421,13 @@ async function bootstrap(): Promise<void> {
   });
 
   // Resize & orientationchange resilience (80 ms debounced settle for iOS Safari)
+  let resizePending = false;
   const applyResize = (): void => {
-    if (disposed) return;
+    resizePending = true; // done at the start of the next frame, right before drawing
+  };
+  const flushResize = (): void => {
+    if (disposed || !resizePending) return;
+    resizePending = false;
     const { w, h } = getViewportSize();
     engine.resize(w, h);
     currentProjected = engine.getProjectedMetrics(state);
@@ -471,6 +482,7 @@ async function bootstrap(): Promise<void> {
     if (disposed) return;
     rafId = window.requestAnimationFrame(tick);
     if (contextLost) return;
+    flushResize();
 
     const rawDt = (now - lastNow) / 1000;
     lastNow = now;
@@ -547,8 +559,10 @@ async function bootstrap(): Promise<void> {
       const phaseKey = `${state.phase}:${state.seed}:${state.score}:${state.wave}`;
       if (phaseKey !== lastSavedPhaseKey) {
         lastSavedPhaseKey = phaseKey;
+        phaseOverlayVisible = true;
+        hud.showPhaseOverlay(true);
         const deviceTag = deviceKind === 'desktop' ? 'desktop' : 'touch';
-        leaderboard = saveLeaderboardEntry({
+        if (!practiceRun) leaderboard = saveLeaderboardEntry({
           score: state.score,
           grade: state.styleGrade,
           wave: state.wave,

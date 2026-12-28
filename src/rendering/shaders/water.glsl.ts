@@ -700,7 +700,9 @@ void main() {
 
   // Smooth alpha fade only on outermost 1.5% edge to eliminate hard pixel stair-step
   float alpha = 1.0 - smoothstep(0.985, 1.012, ellR);
-  fragColor = vec4(max(color, vec3(0.0)), alpha);
+  // One bad pixel would be smeared over the whole screen by bloom
+  if (any(isnan(color)) || any(isinf(color))) color = uFogColor;
+  fragColor = vec4(clamp(color, vec3(0.0), vec3(60.0)), alpha);
 }
 `;
 

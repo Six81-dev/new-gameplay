@@ -3,6 +3,7 @@
  * 100% DOM-free, Three-free, zero external imports.
  */
 
+import { stepBossFight } from './boss';
 import { createInitialBells, stepBellsAndTriad, strikeBell, syncTriadMarkers } from './bells';
 import { createEnemy, stepAmpoules, stepEnemies } from './entities';
 import { getDailySeed, hashState } from './prng';
@@ -671,6 +672,7 @@ export function stepSim(
 
   // 11. Wave spawning & progression
   if (state.phase === 'playing') {
+    stepBossFight(state, dt);
     processPendingSpawns(state, dt);
     if (state.pendingSpawns.length === 0 && state.enemies.length === 0) {
       if (state.mode === 'trials' && state.wave >= TRIAL_WAVES.length) {
