@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import type {
+  CameraMotion,
   CameraOverride,
   CameraShotId,
   EnemyMeshPool,
@@ -61,6 +62,7 @@ import {
   probeHalfFloatRenderTarget,
   type PlanarReflectionPass,
 } from './planarReflection';
+import { CameraRig, loadCameraMotion, saveCameraMotion } from './cameraRig';
 import { createSkyDome } from './shaders/sky.glsl';
 import { QualityGovernor } from './qualityGovernor';
 import { createPostStack, type PostStack } from './postStack';
@@ -71,6 +73,10 @@ export interface RenderEngine extends RenderDebugController {
   readonly camera: THREE.PerspectiveCamera;
   readonly getScreenToWater: ScreenToWaterFn;
   init: (initialState: SimState) => Promise<void>;
+  getCameraMotion: () => CameraMotion;
+  setCameraMotion: (motion: CameraMotion) => void;
+  /** Drop camera momentum after a restart or demo exit. */
+  resetCameraRig: () => void;
   resize: (cssWidth: number, cssHeight: number) => void;
   /** `prevWave` + `waveMix` blend the last two wave ticks for displays faster (or uneven) vs. 60 Hz. */
   renderFrame: (
@@ -255,6 +261,11 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   // Perspective camera: strictly locked 0 deg azimuth facing North (-Z), near=0.1, far=120
   const camera = new THREE.PerspectiveCamera(35.11, cssW / cssH, 0.1, 120.0);
 
+  /** Same pose without shake: aiming and HUD anchors use this so impacts never knock the cursor off. */
+  const steadyCamera = camera.clone();
+  const cameraRig = new CameraRig();
+  cameraRig.setMotion(loadCameraMotion());
+
   // Layer A (opaque geometry + slate + bells + hammers + buoys) & Layer B (water + VFX)
   const opaqueScene = new THREE.Scene();
   const waterVfxScene = new THREE.Scene();
@@ -401,6 +412,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       camera.position.set(tmpCamPos.x + breatheX, tmpCamPos.y + breatheY, tmpCamPos.z);
       camera.lookAt(tmpTarget);
       camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      steadyCamera.copy(camera);
       return;
     }
 
@@ -441,6 +454,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       camera.position.copy(tmpCamPos);
       camera.lookAt(tmpTarget);
       camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      steadyCamera.copy(camera);
       return;
     }
 
@@ -475,21 +490,21 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       applyFog(dist);
     }
 
-    const pitchRad = THREE.MathUtils.degToRad(pitchDeg);
-    const camY = targetY + Math.sin(pitchRad) * dist;
-    const camZ = targetZ + Math.cos(pitchRad) * dist;
-
-    // Imperceptible breathing sway (<= 0.012 m)
-    const breatheX = shakeActive ? Math.sin(time * 0.21) * 0.008 + Math.sin(time * 0.47) * 0.004 : 0;
-    const breatheY = shakeActive ? Math.cos(time * 0.29) * 0.006 : 0;
-
-    camera.fov = vFov;
     camera.aspect = aspect;
-    camera.position.set(breatheX, camY + breatheY, camZ);
-    camera.lookAt(0, targetY, targetZ);
+    cameraRig.apply(camera, tmpTarget, {
+      pitchDeg,
+      dist,
+      fov: vFov,
+      targetY,
+      targetZ,
+      room: aspect < 1.1 ? 0.3 : 1,
+    });
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    steadyCamera.copy(camera);
 
     // Subtle damped rotational trauma impulse on bell hits & Triad detonations
-    if (shakeActive && trauma > 0.002) {
+    if (shakeActive && trauma > 0.002 && cameraRig.getMotion() !== 'off') {
       const amt = trauma * trauma;
       tmpEuler.set(
         Math.sin(time * 31.7) * amt * 0.018,
@@ -680,7 +695,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
-    tmpRaycaster.setFromCamera(tmpNdc, camera);
+    tmpRaycaster.setFromCamera(tmpNdc, steadyCamera);
     const hit = tmpRaycaster.ray.intersectPlane(waterPlane, tmpHit);
     if (!hit) return null;
     return { x: hit.x, z: hit.z };
@@ -841,6 +856,13 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       };
     },
 
+    getCameraMotion: () => cameraRig.getMotion(),
+    setCameraMotion(motion): void {
+      cameraRig.setMotion(motion);
+      saveCameraMotion(motion);
+    },
+    resetCameraRig: () => cameraRig.reset(),
+
     resize(nextCssW: number, nextCssH: number): void {
       if (disposed) return;
       cssW = Math.max(2, Math.floor(nextCssW));
@@ -855,6 +877,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     processSimEvents(state: SimState): void {
       if (!spikePool) return;
       const ev = state.events;
+      if (cameraOverride === null) cameraRig.onEvents(ev);
 
       for (const sp of ev.spikes) {
         spikePool.spawnSpike(sp.x, sp.z, sp.strength, sp.deadCenter);
@@ -912,6 +935,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
         Math.min(1, dt * 6.5),
       );
 
+      if (cameraOverride === null) cameraRig.update(state, dt);
       applyCameraPose(time, state.phase !== 'title');
 
       // Zero-GC upload of authoritative 128x128 RGBA16F wave field
@@ -1036,7 +1060,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       const w = rect.width || cssW;
       const h = rect.height || cssH;
       const projectPt = (x: number, y: number, z: number): { x: number; y: number; visible: boolean } => {
-        tmpProj.set(x, y, z).project(camera);
+        tmpProj.set(x, y, z).project(steadyCamera);
         return {
           x: rect.left + (tmpProj.x * 0.5 + 0.5) * w,
           y: rect.top + (-tmpProj.y * 0.5 + 0.5) * h,

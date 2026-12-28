@@ -1205,6 +1205,15 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         <p class="antinode-card-sub" data-el="pauseSub">Wave 1 · Morning Oculus</p>
 
         <div class="antinode-setting-group">
+          <div class="antinode-setting-label">Camera Motion</div>
+          <div class="antinode-seg-row">
+            <button type="button" class="antinode-seg-btn" data-cam="full">Full</button>
+            <button type="button" class="antinode-seg-btn" data-cam="subtle">Subtle</button>
+            <button type="button" class="antinode-seg-btn" data-cam="off">Off</button>
+          </div>
+        </div>
+
+        <div class="antinode-setting-group">
           <div class="antinode-setting-label">Touch Occlusion Offset</div>
           <div class="antinode-seg-row" data-el="occRow">
             ${OCCLUSION_PRESETS.map(
@@ -1509,6 +1518,16 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       return;
     }
 
+    const camBtn = target.closest<HTMLElement>('[data-cam]');
+    if (camBtn !== null) {
+      const val = camBtn.dataset.cam;
+      if (val === 'full' || val === 'subtle' || val === 'off') {
+        callbacks.onSelectCameraMotion(val);
+        syncCameraButtons();
+      }
+      return;
+    }
+
     const lbTabBtn = target.closest<HTMLElement>('[data-lb-tab]');
     if (lbTabBtn !== null) {
       const t = lbTabBtn.dataset.lbTab;
@@ -1545,6 +1564,16 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
     }
   };
   container.addEventListener('click', handleClick);
+
+  function syncCameraButtons(): void {
+    const current = callbacks.getCameraMotion();
+    container.querySelectorAll<HTMLElement>('[data-cam]').forEach((b) => {
+      const active = b.dataset.cam === current;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+  }
+  syncCameraButtons();
 
   // ---- Onboarding Renderer ----
   function updateOnboarding(state: SimState, isTouch: boolean, portrait: boolean): void {

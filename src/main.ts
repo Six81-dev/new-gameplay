@@ -128,6 +128,7 @@ async function bootstrap(): Promise<void> {
     engine.clearVfx();
     interpolator.reset();
     engine.setCameraOverride(null);
+    engine.resetCameraRig();
     hud.setDemoHidden(false);
     demoOverlay.update(null, engine.projectWorldToScreen, input.getDeviceKind());
     accumulator = 0;
@@ -139,6 +140,7 @@ async function bootstrap(): Promise<void> {
       exitDemoVisuals();
     }
     dailySeed = getDailySeed();
+    engine.resetCameraRig();
     startMode(state, state.mode, state.mode === 'endless' ? dailySeed : undefined);
     interpolator.reset();
     engine.setMood(state.mood);
@@ -155,6 +157,7 @@ async function bootstrap(): Promise<void> {
       exitDemoVisuals();
     }
     dailySeed = getDailySeed();
+    engine.resetCameraRig();
     startMode(state, mode, mode === 'endless' ? dailySeed : undefined);
     interpolator.reset();
     engine.setMood(state.mood);
@@ -250,6 +253,8 @@ async function bootstrap(): Promise<void> {
     onToggleVortexMode: () => {
       input.setVortexModifierMode(!input.getVortexModifierMode());
     },
+    getCameraMotion: () => engine.getCameraMotion(),
+    onSelectCameraMotion: (motion) => engine.setCameraMotion(motion),
     onOpenLeaderboard: () => {
       leaderboard = loadLeaderboard();
     },
