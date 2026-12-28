@@ -2,13 +2,13 @@
 
 > *"Meet every wave at its crest."*
 
-**Current Status:** **Playable Build Complete — Verified (Desktop + Phone/Touch, 0 Errors, 28/28 Tests Passing)**
+**Current Status:** **Playable Build Complete — Verified (Desktop + Phone/Touch + 7-Chapter 3D Explainer Theater, 0 Errors, 30/30 Tests Passing)**
 
 ### Quick Start
 ```bash
 npm install
 npm run dev       # Start local dev server (http://localhost:5173)
-npm test          # Run 28 deterministic simulation & multi-touch FSM Vitest tests
+npm test          # Run 30 deterministic simulation, touch FSM & explainer Vitest tests
 npm run build     # Typecheck + production bundle -> dist/
 ```
 
@@ -30,6 +30,23 @@ npm run build     # Typecheck + production bundle -> dist/
 
 ---
 
+## Live 3D Multi-Camera Explainer / Demo Theater
+
+Watch `ANTINODE` explain itself **in real time** using the actual `128×128` wave physics engine, smooth alternate camera rails (`27°–53°` FOV), slow-motion impact emphasis (`0.30×–0.45×`), 3D world-anchored SVG leader-line callouts, and adaptive desktop/touch input badges.
+
+- **How to launch:** **Watch Live Demo** on the Title Screen, **How It Works · Live Demo** in the Pause menu, or the top-right **`?`** button during play.
+- **7 Interactive Chapters:**
+  1. **The Observatory & Goal** — High establishing sweep & Sanctuary push-in
+  2. **Bronze Rim Hammers** — Low macro close-up & wide paired wave chord
+  3. **Rogue Spikes** — Grazing water-level shot in `0.30×` slow-mo
+  4. **Cathedral Bells & Triad** — Low upward arc across swinging `I → IV → V` bells & gilded shockwave
+  5. **Rankine Vortex & Bola** — 45° whirlpool tracking shot & optical current ribbon
+  6. **Localized Vacuum Crater** — Side-angle rainy squall `2.6 m` implosion around the brass stylus
+  7. **Oil-Film Overdrive** — Chiaroscuro twilight finale at `1.8×` wave speed
+- **Playback Controls:** Click any chapter progress segment or use **`Prev` / `Pause` / `Next` / `Play Now` / `Exit`** (Keyboard: `←` / `→`, `Space`, `Esc`).
+
+---
+
 ## Documentation Index
 
 | Stage | Document | Description |
@@ -43,4 +60,4 @@ npm run build     # Typecheck + production bundle -> dist/
 | **Design** | [mobile-controls-spec.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/03-design/mobile-controls-spec.md) | Unanimously approved **v1.1 Mobile & Touch Controls Spec** (DOM-free multi-touch FSM, Landscape/Portrait math, haptics, iOS hardening, Mobile GPU Tier, 11 Vitest + 5 audit shots) |
 | **Planning** | [architecture-and-swarm-plan.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/04-plans/architecture-and-swarm-plan.md) | Technical Architecture & 6-role non-overlapping Phase 2 Development Swarm Plan (Desktop + Mobile, milestones, `opaqueCopyRT`, frozen `types.ts`, QA matrix) |
 | **Planning** | [plan-approval-consensus.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/04-plans/plan-approval-consensus.md) | Unanimous **4/4 `APPROVE`** ratification record for the GDD, Swarm Plan & Mobile Controls Addendum |
-| **QA** | [visual-audit.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/05-qa/visual-audit.md) | Automated test summary (28/28 passed), telemetry, and 14-shot WebGL2 visual audit & AAA polish log |
+| **QA** | [visual-audit.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/05-qa/visual-audit.md) | Automated test summary (30/30 passed), telemetry, 14-shot WebGL2 polish audit & 9-shot Explainer Theater audit |

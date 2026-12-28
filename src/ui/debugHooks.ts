@@ -38,6 +38,9 @@ export interface AntinodeDebugApi {
   setPhase?: (phase: GamePhase) => void;
   setOcclusionPreset?: (preset: OcclusionPreset) => void;
   setVortexMode?: (modifierMode: boolean) => void;
+  startDemo?: (chapterIndex?: number) => void;
+  advanceDemo?: (seconds: number) => void;
+  stopDemo?: () => void;
   stepTicks?: (count: number) => void;
   fireHammer?: (corner: HammerCorner) => void;
   triggerVacuum?: (x: number, z: number) => void;

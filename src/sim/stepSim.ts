@@ -67,6 +67,14 @@ export function getWaveField(state: SimState): WaveField {
   return getOrCreateAux(state).waveField;
 }
 
+/** Reset the wave heightfield and transient spike-detection records to flat calm water. */
+export function clearWaveField(state: SimState): void {
+  const aux = getOrCreateAux(state);
+  aux.waveField.clear();
+  aux.waveFronts.length = 0;
+  aux.spikeCooldowns.length = 0;
+}
+
 function createEmptyEvents(): SimEvents {
   return {
     hammersFired: [],

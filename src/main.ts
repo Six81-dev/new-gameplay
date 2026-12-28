@@ -10,6 +10,7 @@
 
 import { InputManager } from './controls/inputManager';
 import { createSoundEngine } from './audio/soundEngine';
+import { ExplainerDirector } from './demo/explainerDirector';
 import { createRenderEngine } from './rendering/renderEngine';
 import { getDailySeed, hashState, formatStateHash } from './sim/prng';
 import { loadLeaderboard, saveLeaderboardEntry } from './sim/scoring';
@@ -24,6 +25,7 @@ import {
   type OcclusionPreset,
   type SimState,
 } from './sim/types';
+import { createDemoOverlay } from './ui/demoOverlay';
 import { createHud } from './ui/hud';
 import { installDebugHooks } from './ui/debugHooks';
 import type { CameraShotId, ProjectedBasinMetrics } from './contracts';
@@ -109,11 +111,32 @@ async function bootstrap(): Promise<void> {
   }
 
   const sound = createSoundEngine();
+  const director = new ExplainerDirector();
+  let accumulator = 0;
   let currentProjected: ProjectedBasinMetrics = engine.getProjectedMetrics(state);
 
+  const syncDemoMood = (): void => {
+    engine.setMood(state.mood);
+    engine.clearVfx();
+    accumulator = 0;
+  };
+
+  const exitDemoVisuals = (): void => {
+    engine.clearVfx();
+    engine.setCameraOverride(null);
+    hud.setDemoHidden(false);
+    demoOverlay.update(null, engine.projectWorldToScreen, input.getDeviceKind());
+    accumulator = 0;
+  };
+
   const handleRestart = (): void => {
+    if (director.isActive()) {
+      director.stop(state);
+      exitDemoVisuals();
+    }
     dailySeed = getDailySeed();
     startMode(state, state.mode, state.mode === 'endless' ? dailySeed : undefined);
+    engine.setMood(state.mood);
     lastSavedPhaseKey = '';
     input.resetLatches();
     hud.showPhaseOverlay(false);
@@ -122,15 +145,51 @@ async function bootstrap(): Promise<void> {
 
   const handleStartMode = (mode: GameMode): void => {
     sound.unlock();
+    if (director.isActive()) {
+      director.stop(state);
+      exitDemoVisuals();
+    }
     dailySeed = getDailySeed();
     startMode(state, mode, mode === 'endless' ? dailySeed : undefined);
+    engine.setMood(state.mood);
     lastSavedPhaseKey = '';
     input.resetLatches();
     hud.showPhaseOverlay(false);
     phaseOverlayVisible = false;
   };
 
+  const handleStartDemo = (chapterIndex = 0): void => {
+    sound.unlock();
+    input.resetLatches();
+    director.start(state, chapterIndex);
+    syncDemoMood();
+    hud.showPhaseOverlay(false);
+    hud.setDemoHidden(true);
+    phaseOverlayVisible = false;
+  };
+
+  const handleExitDemoToTitle = (): void => {
+    director.stop(state);
+    exitDemoVisuals();
+    startMode(state, 'trials', dailySeed);
+    state.phase = 'title';
+    state.mood = 'morning';
+    engine.setMood('morning');
+    input.resetLatches();
+    sound.suspend();
+    phaseOverlayVisible = true;
+    hud.showPhaseOverlay(true);
+  };
+
+  const handlePlayFromDemo = (): void => {
+    handleStartMode('trials');
+  };
+
   const handleTogglePause = (): void => {
+    if (director.isActive()) {
+      director.togglePause();
+      return;
+    }
     if (state.phase === 'playing' || state.phase === 'onboarding') {
       state.phase = 'paused';
       input.resetLatches();
@@ -149,8 +208,29 @@ async function bootstrap(): Promise<void> {
     sound.setMuted(!sound.isMuted());
   };
 
+  const demoOverlay = createDemoOverlay(document.body, {
+    onPrev: () => {
+      director.prevChapter(state);
+      syncDemoMood();
+    },
+    onNext: () => {
+      director.nextChapter(state);
+      syncDemoMood();
+    },
+    onTogglePause: () => {
+      director.togglePause();
+    },
+    onSelectChapter: (idx: number) => {
+      director.goToChapter(state, idx);
+      syncDemoMood();
+    },
+    onPlayNow: handlePlayFromDemo,
+    onExit: handleExitDemoToTitle,
+  });
+
   const hud = createHud(hudRoot, {
     onStartMode: handleStartMode,
+    onStartDemo: () => handleStartDemo(0),
     onRestart: handleRestart,
     onTogglePause: handleTogglePause,
     onToggleMute: handleToggleMute,
@@ -222,6 +302,53 @@ async function bootstrap(): Promise<void> {
     },
     setOcclusionPreset: (preset) => input.setOcclusionPreset(preset),
     setVortexMode: (modifierMode) => input.setVortexModifierMode(modifierMode),
+    startDemo: (chapterIndex?: number) => {
+      handleStartDemo(chapterIndex ?? 0);
+    },
+    advanceDemo: (seconds: number) => {
+      if (!director.isActive()) return;
+      const stepDt = 0.05;
+      const steps = Math.max(0, Math.min(240, Math.ceil(seconds / stepDt)));
+      const deviceKind = input.getDeviceKind();
+      let lastRes: ReturnType<ExplainerDirector['update']> | null = null;
+      for (let i = 0; i < steps; i++) {
+        const res = director.update(state, stepDt, deviceKind);
+        lastRes = res;
+        if (res.moodChanged !== null) {
+          engine.setMood(res.moodChanged);
+        }
+        engine.setCameraOverride(res.camera);
+        accumulator += res.simDt;
+        let substeps = 0;
+        let usedInput = false;
+        while (accumulator >= WORLD_CONSTANTS.FIXED_DT && substeps < 4) {
+          const stepInput = usedInput
+            ? {
+                ...res.input,
+                hammersTriggered: [],
+                plungeRelease: false,
+                vortexRelease: false,
+                vacuumTrigger: false,
+                overdriveToggle: false,
+                cathedralRingTrigger: false,
+              }
+            : res.input;
+          stepSim(state, stepInput, WORLD_CONSTANTS.FIXED_DT);
+          engine.processSimEvents(state);
+          engine.stepVfx(WORLD_CONSTANTS.FIXED_DT, state.elapsedTime, state);
+          usedInput = true;
+          accumulator -= WORLD_CONSTANTS.FIXED_DT;
+          substeps++;
+        }
+      }
+      if (lastRes !== null) {
+        engine.renderFrame(state, lastRes.simDt, state.elapsedTime, 0);
+        demoOverlay.update(lastRes.view, engine.projectWorldToScreen, deviceKind);
+      }
+    },
+    stopDemo: () => {
+      handleExitDemoToTitle();
+    },
     stepTicks: (count: number) => {
       const steps = Math.max(0, Math.min(600, Math.round(count)));
       for (let i = 0; i < steps; i++) {
@@ -287,6 +414,10 @@ async function bootstrap(): Promise<void> {
     if (document.hidden) {
       input.resetLatches();
       sound.suspend();
+      if (director.isActive()) {
+        if (!director.isPaused()) director.togglePause();
+        return;
+      }
       if (state.phase === 'playing' || state.phase === 'onboarding') {
         state.phase = 'paused';
         phaseOverlayVisible = true;
@@ -304,9 +435,9 @@ async function bootstrap(): Promise<void> {
   // Fixed-timestep 1/60 s simulation accumulator (dt clamped <= 0.05 s)
   const FIXED_DT = WORLD_CONSTANTS.FIXED_DT;
   const MAX_DT = WORLD_CONSTANTS.MAX_FRAME_DT;
-  let accumulator = 0;
   let lastNow = performance.now();
   let renderTime = 0;
+  let lastDemoChapterIndex = -1;
 
   const tick = (now: number): void => {
     if (disposed) return;
@@ -319,7 +450,47 @@ async function bootstrap(): Promise<void> {
     renderTime += frameDt;
 
     const simStart = performance.now();
-    if (state.phase !== 'paused') {
+    const deviceKind = input.getDeviceKind();
+    let demoRes: ReturnType<ExplainerDirector['update']> | null = null;
+
+    if (director.isActive()) {
+      demoRes = director.update(state, frameDt, deviceKind);
+      if (demoRes.view.chapterIndex !== lastDemoChapterIndex) {
+        lastDemoChapterIndex = demoRes.view.chapterIndex;
+        engine.clearVfx();
+      }
+      if (demoRes.moodChanged !== null) {
+        engine.setMood(demoRes.moodChanged);
+      }
+      engine.setCameraOverride(demoRes.camera);
+
+      if (!director.isPaused()) {
+        accumulator += demoRes.simDt;
+        let substeps = 0;
+        let usedInput = false;
+        while (accumulator >= FIXED_DT && substeps < 4) {
+          // Only trigger one-shot flags on the first substep to prevent duplicate bursts
+          const stepInput = usedInput
+            ? {
+                ...demoRes.input,
+                hammersTriggered: [],
+                plungeRelease: false,
+                vortexRelease: false,
+                vacuumTrigger: false,
+                overdriveToggle: false,
+                cathedralRingTrigger: false,
+              }
+            : demoRes.input;
+          stepSim(state, stepInput, FIXED_DT);
+          engine.processSimEvents(state);
+          sound.processEvents(state.events, state);
+          usedInput = true;
+          accumulator -= FIXED_DT;
+          substeps++;
+        }
+        sound.updateContinuous(state, demoRes.simDt);
+      }
+    } else if (state.phase !== 'paused') {
       accumulator += frameDt;
       // Cap sub-steps per animation frame to avoid spiral of death after tab sleep
       let substeps = 0;
@@ -335,12 +506,12 @@ async function bootstrap(): Promise<void> {
     }
     const simMs = performance.now() - simStart;
 
-    // Persist Daily Seed leaderboard entry exactly once per finished run
-    if (state.phase === 'gameover' || state.phase === 'victory') {
+    // Persist Daily Seed leaderboard entry exactly once per finished run (never in demo mode)
+    if (!director.isActive() && (state.phase === 'gameover' || state.phase === 'victory')) {
       const phaseKey = `${state.phase}:${state.seed}:${state.score}:${state.wave}`;
       if (phaseKey !== lastSavedPhaseKey) {
         lastSavedPhaseKey = phaseKey;
-        const deviceTag = input.getDeviceKind() === 'desktop' ? 'desktop' : 'touch';
+        const deviceTag = deviceKind === 'desktop' ? 'desktop' : 'touch';
         leaderboard = saveLeaderboardEntry({
           score: state.score,
           grade: state.styleGrade,
@@ -355,24 +526,28 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Render frame & refresh projected basin metrics + HUD
-    engine.renderFrame(state, frameDt, renderTime, simMs);
+    // Render frame & refresh projected basin metrics + HUD / Demo Overlay
+    engine.renderFrame(state, demoRes !== null ? demoRes.simDt : frameDt, renderTime, simMs);
     currentProjected = engine.getProjectedMetrics(state);
 
-    const ptrFb = input.getPointerFeedback();
-    hud.setPointerFeedback(ptrFb.x, ptrFb.y, ptrFb.active, ptrFb.chargeNorm, ptrFb.vortexLocked);
-    hud.showPhaseOverlay(phaseOverlayVisible || state.phase === 'title' || state.phase === 'paused' || state.phase === 'gameover' || state.phase === 'victory');
-    hud.update(
-      state,
-      input.getDeviceKind(),
-      input.getKeyCluster(),
-      sound.isMuted(),
-      input.getOcclusionPreset(),
-      input.getVortexModifierMode(),
-      currentProjected,
-      leaderboard,
-      forceTouchPreview,
-    );
+    if (demoRes !== null) {
+      demoOverlay.update(demoRes.view, engine.projectWorldToScreen, deviceKind);
+    } else {
+      const ptrFb = input.getPointerFeedback();
+      hud.setPointerFeedback(ptrFb.x, ptrFb.y, ptrFb.active, ptrFb.chargeNorm, ptrFb.vortexLocked);
+      hud.showPhaseOverlay(phaseOverlayVisible || state.phase === 'title' || state.phase === 'paused' || state.phase === 'gameover' || state.phase === 'victory');
+      hud.update(
+        state,
+        deviceKind,
+        input.getKeyCluster(),
+        sound.isMuted(),
+        input.getOcclusionPreset(),
+        input.getVortexModifierMode(),
+        currentProjected,
+        leaderboard,
+        forceTouchPreview,
+      );
+    }
   };
 
   rafId = window.requestAnimationFrame(tick);
@@ -394,6 +569,7 @@ async function bootstrap(): Promise<void> {
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
     removeDebugHooks();
+    demoOverlay.dispose();
     input.dispose();
     hud.dispose();
     sound.dispose();

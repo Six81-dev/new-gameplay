@@ -64,3 +64,33 @@ Initial capture inspected **14 real WebGL2 screenshots** (`Title`, `Hero 3/4 Mor
 - **Gameplay & Multi-Touch Parity (Desktop + Phone Landscape + Phone Portrait):** **PASS**
 - **Console / WebGL2 Cleanliness:** **0 errors, 0 page exceptions**
 - **Ready for live play & sharing.**
+
+---
+
+## 6. Live 3D Multi-Camera Explainer / Demo Theater Audit
+
+Added a real-time, in-engine **7-Chapter Animated Multi-Camera 3D Explainer / Demonstration Theater** (`src/demo/explainerDirector.ts`, `src/ui/demoOverlay.ts`) driving `ANTINODE`'s actual `128×128` wave physics, alternate animated camera rails (`27°–53°` FOV inside Gate `G2`), slow-motion impact emphasis, SVG 3D world-anchored leader-line callouts, live input badges, and clickable chapter progress bar.
+
+### Automated Verification
+- **`npx tsc --noEmit`:** **PASS (0 errors)**
+- **`npx vitest run`:** **PASS (6/6 files, 30/30 tests)** — added [explainerDirector.test.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/__tests__/explainerDirector.test.ts) verifying all 7 chapters step through real `stepSim()` with zero NaNs, FOV strictly inside `[27°, 53°]`, real physics triggers (hammers, Rogue Spike, bell hits & Triad, vortex, vacuum crater, overdrive, Cathedral Ring), wrap-around navigation, pause freeze, touch/desktop hint parity, and clean `stop()`.
+- **`npm run build`:** **PASS (2.15 s)**
+- **Playwright Headless Chrome WebGL2 Audit (`00`–`08`):** `CONSOLE_ERRORS: []`, `PAGE_ERRORS: []`, `TITLE_RESTORED_AFTER_EXIT: True`, `TOPBAR_DEMO_BTN_VISIBLE: True`.
+
+### Captures Inspected (`1280×720` Desktop + `390×844` Mobile Portrait)
+1. `00_title_with_demo_btn.png` — Title Screen with brushed-bronze **Watch Live Demo** entry beside **Leaderboard** (Sanctuary Brazier framing preserved).
+2. `01_ch1_overview.png` — High establishing sweep & Sanctuary push-in with clean leader lines to *Cathedral Bells*, *Armored Rammer*, and *Sanctuary Brazier*.
+3. `02_ch2_macro_hammer.png` — Low macro close-up on NW spring-loaded bronze rim hammer & expanding wave spray.
+4. `03_ch3_rogue_spike_slowmo.png` — Grazing water-level shot during `0.30×` slow-motion Rogue Spike cresting.
+5. `04_ch4_bells_triad.png` — Low upward cathedral bell arc catching swinging Bell V (`A2`) and clapper during `I → IV → V` Triad completion.
+6. `05_ch5_vortex_bola.png` — 45° Rankine vortex tracking shot with optical current ribbon callout over noon basin.
+7. `06_ch6_vacuum_crater.png` — Side-angle rainy squall `2.6 m` localized Vacuum Crater implosion around the brass stylus.
+8. `07_ch7_twilight_overdrive.png` — Chiaroscuro Twilight finale showing `1.8×` Oil-Film Overdrive reflections and two launched rammers.
+9. `08_mobile_portrait_ch3_spike.png` — Mobile Portrait (`390×844`) Chapter 3 slow-motion launch with all 5 transport buttons on one clean row and zero callout overlap.
+
+### Explainer Polish Fixes Applied & Re-Verified
+- **Cross-chapter wave & plume isolation:** Exported `clearWaveField(state)` in [stepSim.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/sim/stepSim.ts), added `clear()` on `SpikePoolRig` in [spikePool.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/geometry/spikePool.ts), exposed `clearVfx()` / `stepVfx()` in [renderEngine.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/rendering/renderEngine.ts), and reset VFX on every chapter change / auto-advance in [main.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/main.ts) (plus stepping VFX inside `advanceDemo`). Eliminated leftover fluted crown plumes across chapters.
+- **Dynamic live callout safe bounds:** Updated [demoOverlay.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/ui/demoOverlay.ts) to measure live bounding rects of `.antinode-demo-topbar`, `.antinode-demo-dock`, and visible `.antinode-demo-input-badge` so leader-line pills never clip chrome on Desktop or Mobile Portrait.
+- **Single-row compact Mobile Portrait controls:** Tightened `< 720 px` button padding/gaps in [demoOverlay.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/ui/demoOverlay.ts) so `PREV`, `PAUSE`, `NEXT`, `PLAY NOW`, and `EXIT` align cleanly on one row at `390 px` width.
+- **Camera, velocity & button contrast polish:** Pulled Ch 1 camera slightly south/higher so the Sanctuary Brazier stays clear above the dock, raised Ch 2 macro angle, tuned Ch 3 launch `vy` (`9.2 → 6.8`) so the airborne Rammer frames heroically under the bells, adjusted Ch 7 *Twilight Reflections* anchor onto the oil-film sheen, and brightened the Title Screen **Watch Live Demo** border in [hud.ts](file:///home/antigravity/Six81-dev/new-gameplay/src/ui/hud.ts).
+

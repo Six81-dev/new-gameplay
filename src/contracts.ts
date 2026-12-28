@@ -140,6 +140,7 @@ export interface SpikePoolRig {
     intensity: number,
   ) => void;
   update: (dt: number, time: number, state: SimState) => void;
+  clear: () => void;
   dispose: () => void;
 }
 
@@ -163,9 +164,45 @@ export interface MemoryBaseline {
   programs: number;
 }
 
+export interface CameraOverride {
+  pos: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+}
+
+export interface DemoCallout {
+  id: string;
+  text: string;
+  subtext?: string;
+  worldPos: [number, number, number];
+  emphasize?: boolean;
+}
+
+export interface DemoFrameView {
+  active: boolean;
+  paused: boolean;
+  chapterIndex: number;
+  chapterCount: number;
+  chapterProgress: number;
+  title: string;
+  subtitle: string;
+  description: string;
+  cameraLabel: string;
+  slowMoActive: boolean;
+  activeInputBadge: string | null;
+  controlHintDesktop: string;
+  controlHintTouch: string;
+  callouts: DemoCallout[];
+  chapters: Array<{ title: string }>;
+}
+
 export interface RenderDebugController {
   setMood: (id: MoodId) => void;
   setCameraShot: (shotId: CameraShotId) => void;
+  setCameraOverride: (override: CameraOverride | null) => void;
+  projectWorldToScreen: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean };
+  clearVfx: () => void;
+  stepVfx: (dt: number, time: number, state: SimState) => void;
   setAoDebug: (enabled: boolean) => void;
   setPlanarReflectionEnabled: (enabled: boolean) => void;
   setGrayscaleAudit: (enabled: boolean) => void;
@@ -186,6 +223,7 @@ export interface AudioBridge {
 
 export interface HudCallbacks {
   onStartMode: (mode: GameMode) => void;
+  onStartDemo: () => void;
   onRestart: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -221,6 +259,7 @@ export interface HudView {
   ) => void;
   getTouchZones: () => TouchZoneHitbox[];
   showPhaseOverlay: (visible: boolean) => void;
+  setDemoHidden: (hidden: boolean) => void;
   setPointerFeedback: (x: number, y: number, active: boolean, chargeNorm: number, vortexLocked: boolean) => void;
   dispose: () => void;
 }

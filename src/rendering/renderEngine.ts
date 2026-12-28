@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import type {
+  CameraOverride,
   CameraShotId,
   EnemyMeshPool,
   FrameStats,
@@ -323,6 +324,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   // Runtime state
   let currentMood: MoodId = 'morning';
   let activeShot: CameraShotId = 'gameplay';
+  let cameraOverride: CameraOverride | null = null;
   let planarUserEnabled = tier === 'desktop';
   let planarActive = tier === 'desktop';
   let bicubicEnabled = true;
@@ -355,9 +357,31 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   const tmpHit = new THREE.Vector3();
   const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-  // Responsive camera fitter (strictly locked 0 deg azimuth facing North -Z)
+  // Responsive camera fitter (strictly locked 0 deg azimuth facing North -Z unless demo override active)
   function applyCameraPose(time: number, shakeActive: boolean): void {
     const aspect = cssW / Math.max(cssH, 1);
+
+    if (cameraOverride !== null) {
+      tmpTarget.set(cameraOverride.target[0], cameraOverride.target[1], cameraOverride.target[2]);
+      tmpCamPos.set(cameraOverride.pos[0], cameraOverride.pos[1], cameraOverride.pos[2]);
+      let overrideFov = Math.max(27, Math.min(53, cameraOverride.fov));
+
+      // On Portrait phones, pull alternate camera back slightly so macro/low shots stay framed cleanly
+      if (aspect < 1.0) {
+        const pullScale = 1.38;
+        tmpCamPos.sub(tmpTarget).multiplyScalar(pullScale).add(tmpTarget);
+        overrideFov = Math.min(52, overrideFov + 7.5);
+      }
+
+      const breatheX = shakeActive ? Math.sin(time * 0.25) * 0.008 : 0;
+      const breatheY = shakeActive ? Math.cos(time * 0.31) * 0.006 : 0;
+      camera.fov = overrideFov;
+      camera.aspect = aspect;
+      camera.position.set(tmpCamPos.x + breatheX, tmpCamPos.y + breatheY, tmpCamPos.z);
+      camera.lookAt(tmpTarget);
+      camera.updateProjectionMatrix();
+      return;
+    }
 
     if (activeShot !== 'gameplay') {
       switch (activeShot) {
@@ -1028,8 +1052,36 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
     setCameraShot(shotId: CameraShotId): void {
       activeShot = shotId;
+      cameraOverride = null;
       postStack?.setAoDebug(shotId === 'ao_debug');
       applyCameraPose(0, false);
+    },
+
+    setCameraOverride(override: CameraOverride | null): void {
+      cameraOverride = override;
+      if (override !== null) {
+        applyCameraPose(0, false);
+      } else {
+        applyCameraPose(0, false);
+      }
+    },
+
+    projectWorldToScreen(x: number, y: number, z: number): { x: number; y: number; visible: boolean } {
+      tmpProj.set(x, y, z).project(camera);
+      const visible = tmpProj.z >= -1 && tmpProj.z <= 1;
+      return {
+        x: (tmpProj.x * 0.5 + 0.5) * cssW,
+        y: (-tmpProj.y * 0.5 + 0.5) * cssH,
+        visible,
+      };
+    },
+
+    clearVfx(): void {
+      spikePool?.clear();
+    },
+
+    stepVfx(dt: number, time: number, state: SimState): void {
+      spikePool?.update(dt, time, state);
     },
 
     setAoDebug(enabled: boolean): void {

@@ -1115,6 +1115,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
           <span class="antinode-wave-mood" data-el="mood">Morning Oculus</span>
         </div>
         <button type="button" class="antinode-icon-btn" data-el="clusterBtn" title="Cycle key cluster">QWAS</button>
+        <button type="button" class="antinode-icon-btn" data-el="demoBtn" title="Live Explainer Demo" aria-label="Watch live explainer demo">?</button>
         <button type="button" class="antinode-icon-btn" data-el="muteBtn" aria-label="Toggle mute">${svgIconSpeaker(false)}</button>
         <button type="button" class="antinode-icon-btn" data-el="pauseBtn" aria-label="Pause">${SVG_ICON_PAUSE}</button>
       </div>
@@ -1186,7 +1187,10 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
           <button type="button" class="antinode-btn" data-mode="endless">Endless / Daily Seed</button>
           <button type="button" class="antinode-btn" data-mode="studies">Precision Studies</button>
         </div>
-        <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
+        <div class="antinode-mode-row">
+          <button type="button" class="antinode-btn antinode-btn-quiet" data-action="demo" style="border-color:rgba(228,190,130,0.68);color:#f3e6ca;">Watch Live Demo</button>
+          <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
+        </div>
         <div class="antinode-legend-pill">
           <b>Q W A S</b> Hammers · <b>LMB</b> Plunge · <b>RMB</b> Swirl · <b>Space</b> Vacuum · <b>Shift</b> Oil
           <br />
@@ -1219,6 +1223,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
 
         <div class="antinode-card-actions">
           <button type="button" class="antinode-btn antinode-btn-primary" data-action="resume">Resume</button>
+          <button type="button" class="antinode-btn" data-action="demo">How It Works · Live Demo</button>
           <button type="button" class="antinode-btn" data-action="restart">Restart</button>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
         </div>
@@ -1335,6 +1340,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
 
   // ---- Internal UI State ----
   let overlayVisible = true;
+  let demoHidden = false;
   let lbOpen = false;
   let lbTab: LeaderboardTab = 'desktop';
   let lbTabInitialized = false;
@@ -1483,6 +1489,9 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       } else if (action === 'restart') {
         closeLeaderboard();
         callbacks.onRestart();
+      } else if (action === 'demo') {
+        closeLeaderboard();
+        callbacks.onStartDemo();
       } else if (action === 'leaderboard') {
         openLeaderboard(lastTouchShown ? 'touch' : 'desktop');
       } else if (action === 'closeLb') {
@@ -1512,6 +1521,11 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
 
     if (target.closest('[data-el="clusterBtn"]') !== null) {
       callbacks.onCycleKeyCluster();
+      return;
+    }
+    if (target.closest('[data-el="demoBtn"]') !== null) {
+      closeLeaderboard();
+      callbacks.onStartDemo();
       return;
     }
     if (target.closest('[data-el="muteBtn"]') !== null) {
@@ -1604,6 +1618,10 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         lastTouchShown = isTouch;
         container.classList.toggle('antinode-touch-active', isTouch);
         clusterBtn.classList.toggle('antinode-hidden', isTouch);
+      }
+
+      if (demoHidden) {
+        return;
       }
 
       // Phase overlay toggles
@@ -1812,6 +1830,25 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         pauseOverlay.classList.add('antinode-hidden');
         endOverlay.classList.add('antinode-hidden');
         onboardEl.classList.add('antinode-hidden');
+        lastOnboardKey = '';
+      }
+      lastPhaseKey = '';
+    },
+
+    setDemoHidden(hidden: boolean): void {
+      demoHidden = hidden;
+      container.classList.toggle('antinode-hidden', hidden);
+      if (hidden) {
+        closeLeaderboard();
+        topbar.classList.add('antinode-hidden');
+        bottomHud.classList.add('antinode-hidden');
+        touchLayer.classList.add('antinode-hidden');
+        studyBar.classList.add('antinode-hidden');
+        titleOverlay.classList.add('antinode-hidden');
+        pauseOverlay.classList.add('antinode-hidden');
+        endOverlay.classList.add('antinode-hidden');
+        onboardEl.classList.add('antinode-hidden');
+        pointerRing.classList.remove('visible', 'vortex-locked');
         lastOnboardKey = '';
       }
       lastPhaseKey = '';

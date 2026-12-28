@@ -648,6 +648,35 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
       dustMesh.instanceMatrix.needsUpdate = true;
     },
 
+    clear(): void {
+      for (let i = 0; i < crowns.length; i++) {
+        const slot = crowns[i];
+        if (!slot) continue;
+        slot.active = false;
+        slot.age = 0;
+        slot.mesh.visible = false;
+        slot.mesh.userData['active'] = false;
+      }
+      scratchPos.set(0, -100, 0);
+      scratchScale.set(0, 0, 0);
+      scratchQuat.identity();
+      scratchMat.compose(scratchPos, scratchQuat, scratchScale);
+      for (let i = 0; i < droplets.count; i++) {
+        droplets.active[i] = 0;
+        dropletLifeAttr.setX(i, 0);
+        dropletMesh.setMatrixAt(i, scratchMat);
+      }
+      dropletMesh.instanceMatrix.needsUpdate = true;
+      dropletLifeAttr.needsUpdate = true;
+      for (let i = 0; i < sparks.count; i++) {
+        sparks.active[i] = 0;
+        sparkLifeAttr.setX(i, 0);
+        sparkMesh.setMatrixAt(i, scratchMat);
+      }
+      sparkMesh.instanceMatrix.needsUpdate = true;
+      sparkLifeAttr.needsUpdate = true;
+    },
+
     dispose(): void {
       crownGeo.dispose();
       dropletGeo.dispose();
