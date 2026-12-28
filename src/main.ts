@@ -12,6 +12,7 @@ import { InputManager } from './controls/inputManager';
 import { createSoundEngine } from './audio/soundEngine';
 import { ExplainerDirector } from './demo/explainerDirector';
 import { createRenderEngine } from './rendering/renderEngine';
+import { loadActionShots } from './rendering/actionShots';
 import { RenderInterpolator } from './rendering/renderInterpolator';
 import { getDailySeed, hashState, formatStateHash } from './sim/prng';
 import { loadLeaderboard, saveLeaderboardEntry } from './sim/scoring';
@@ -218,6 +219,16 @@ async function bootstrap(): Promise<void> {
     sound.setMuted(!sound.isMuted());
   };
 
+  let actionShotsOn = loadActionShots();
+  const letterbox = document.createElement('div');
+  letterbox.className = 'antinode-letterbox';
+  letterbox.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(letterbox);
+  // Any press hands the play view back at once
+  const endActionShot = (): void => engine.actionShots.cancel();
+  window.addEventListener('pointerdown', endActionShot, true);
+  window.addEventListener('keydown', endActionShot, true);
+
   const demoOverlay = createDemoOverlay(document.body, {
     onPrev: () => {
       director.prevChapter(state);
@@ -255,6 +266,11 @@ async function bootstrap(): Promise<void> {
     },
     getCameraMotion: () => engine.getCameraMotion(),
     onSelectCameraMotion: (motion) => engine.setCameraMotion(motion),
+    getActionShots: () => actionShotsOn,
+    onSelectActionShots: (on) => {
+      actionShotsOn = on;
+      engine.setActionShots(on);
+    },
     onOpenLeaderboard: () => {
       leaderboard = loadLeaderboard();
     },
@@ -459,7 +475,13 @@ async function bootstrap(): Promise<void> {
     const rawDt = (now - lastNow) / 1000;
     lastNow = now;
     const frameDt = Math.max(0, Math.min(MAX_DT, rawDt));
-    renderTime += frameDt;
+    const shots = engine.actionShots;
+    if (!director.isActive()) shots.update(state, frameDt);
+    const playDt = director.isActive() ? frameDt : frameDt * shots.timeScale();
+    renderTime += playDt;
+    // Frame the shot: bars in, HUD mostly out (touch pads stay faintly visible and usable)
+    hudRoot.style.opacity = director.isActive() ? '' : String(1 - 0.8 * shots.getWeight());
+    letterbox.style.setProperty('--w', director.isActive() ? '0' : shots.getWeight().toFixed(3));
 
     const simStart = performance.now();
     const deviceKind = input.getDeviceKind();
@@ -504,7 +526,7 @@ async function bootstrap(): Promise<void> {
         sound.updateContinuous(state, demoRes.simDt);
       }
     } else if (state.phase !== 'paused') {
-      accumulator += frameDt;
+      accumulator += playDt;
       // Cap sub-steps per animation frame to avoid spiral of death after tab sleep
       let substeps = 0;
       while (accumulator >= FIXED_DT && substeps < 4) {
@@ -516,7 +538,7 @@ async function bootstrap(): Promise<void> {
         accumulator -= FIXED_DT;
         substeps++;
       }
-      sound.updateContinuous(state, frameDt);
+      sound.updateContinuous(state, playDt);
     }
     const simMs = performance.now() - simStart;
 
@@ -541,7 +563,7 @@ async function bootstrap(): Promise<void> {
     }
 
     // Render frame & refresh projected basin metrics + HUD / Demo Overlay
-    const visualDt = demoRes !== null ? demoRes.simDt : frameDt;
+    const visualDt = demoRes !== null ? demoRes.simDt : playDt;
     interpolator.render(state, accumulator / FIXED_DT, (waveMix) =>
       engine.renderFrame(state, visualDt, renderTime, simMs, interpolator.prevWave, waveMix),
     );
@@ -551,7 +573,7 @@ async function bootstrap(): Promise<void> {
       demoOverlay.update(demoRes.view, engine.projectWorldToScreen, deviceKind);
     } else {
       const ptrFb = input.getPointerFeedback();
-      hud.setPointerFeedback(ptrFb.x, ptrFb.y, ptrFb.active, ptrFb.chargeNorm, ptrFb.vortexLocked);
+      hud.setPointerFeedback(ptrFb.x, ptrFb.y, ptrFb.active && shots.getWeight() < 0.05, ptrFb.chargeNorm, ptrFb.vortexLocked);
       hud.showPhaseOverlay(phaseOverlayVisible || state.phase === 'title' || state.phase === 'paused' || state.phase === 'gameover' || state.phase === 'victory');
       hud.update(
         state,
@@ -585,6 +607,9 @@ async function bootstrap(): Promise<void> {
     canvas.removeEventListener('webglcontextlost', onContextLost);
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
+    window.removeEventListener('pointerdown', endActionShot, true);
+    window.removeEventListener('keydown', endActionShot, true);
+    letterbox.remove();
     removeDebugHooks();
     demoOverlay.dispose();
     input.dispose();

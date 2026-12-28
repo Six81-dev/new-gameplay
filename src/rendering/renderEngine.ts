@@ -62,6 +62,7 @@ import {
   probeHalfFloatRenderTarget,
   type PlanarReflectionPass,
 } from './planarReflection';
+import { ActionShots, loadActionShots, saveActionShots } from './actionShots';
 import { CameraRig, loadCameraMotion, saveCameraMotion } from './cameraRig';
 import { createSkyDome } from './shaders/sky.glsl';
 import { QualityGovernor } from './qualityGovernor';
@@ -73,6 +74,9 @@ export interface RenderEngine extends RenderDebugController {
   readonly camera: THREE.PerspectiveCamera;
   readonly getScreenToWater: ScreenToWaterFn;
   init: (initialState: SimState) => Promise<void>;
+  /** Water-level close-ups; the main loop uses its time scale and cancels it on input. */
+  readonly actionShots: ActionShots;
+  setActionShots: (on: boolean) => void;
   getCameraMotion: () => CameraMotion;
   setCameraMotion: (motion: CameraMotion) => void;
   /** Drop camera momentum after a restart or demo exit. */
@@ -265,6 +269,10 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   const steadyCamera = camera.clone();
   const cameraRig = new CameraRig();
   cameraRig.setMotion(loadCameraMotion());
+  const actionShots = new ActionShots();
+  let actionShotsWanted = loadActionShots();
+  const syncActionShots = (): void => actionShots.setEnabled(actionShotsWanted && cameraRig.getMotion() !== 'off');
+  syncActionShots();
 
   // Layer A (opaque geometry + slate + bells + hammers + buoys) & Layer B (water + VFX)
   const opaqueScene = new THREE.Scene();
@@ -503,9 +511,12 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     camera.updateMatrixWorld();
     steadyCamera.copy(camera);
 
+    // Close-ups only move what is drawn; aiming keeps using the play view above
+    actionShots.apply(camera);
+
     // Subtle damped rotational trauma impulse on bell hits & Triad detonations
     if (shakeActive && trauma > 0.002 && cameraRig.getMotion() !== 'off') {
-      const amt = trauma * trauma;
+      const amt = trauma * trauma * (1 - 0.6 * actionShots.getWeight());
       tmpEuler.set(
         Math.sin(time * 31.7) * amt * 0.018,
         Math.cos(time * 27.3) * amt * 0.014,
@@ -856,12 +867,22 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       };
     },
 
+    actionShots,
+    setActionShots(on): void {
+      actionShotsWanted = on;
+      saveActionShots(on);
+      syncActionShots();
+    },
     getCameraMotion: () => cameraRig.getMotion(),
     setCameraMotion(motion): void {
       cameraRig.setMotion(motion);
       saveCameraMotion(motion);
+      syncActionShots();
     },
-    resetCameraRig: () => cameraRig.reset(),
+    resetCameraRig: () => {
+      cameraRig.reset();
+      actionShots.reset();
+    },
 
     resize(nextCssW: number, nextCssH: number): void {
       if (disposed) return;
@@ -877,7 +898,10 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     processSimEvents(state: SimState): void {
       if (!spikePool) return;
       const ev = state.events;
-      if (cameraOverride === null) cameraRig.onEvents(ev);
+      if (cameraOverride === null) {
+        cameraRig.onEvents(ev);
+        actionShots.onTick(state);
+      }
 
       for (const sp of ev.spikes) {
         spikePool.spawnSpike(sp.x, sp.z, sp.strength, sp.deadCenter);
@@ -951,6 +975,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       // Update world geometry & VFX pools
       observatory.update(time, currentMood);
       mechanisms.updateFromSim(state, time, dt);
+      // The aiming stylus means nothing in a close-up and tends to block the subject
+      mechanisms.stylusGroup.visible = actionShots.getWeight() < 0.35;
       enemies.updateFromSim(state.enemies, state.ampoules, time);
       spikePool.update(dt, time, state);
       rain.update(dt, currentMood === 'squall');

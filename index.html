@@ -59,6 +59,31 @@
         outline: none;
       }
 
+      .antinode-letterbox {
+        --w: 0;
+        position: fixed;
+        inset: 0;
+        z-index: 9;
+        pointer-events: none;
+      }
+      .antinode-letterbox::before,
+      .antinode-letterbox::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 9vh;
+        background: #07080a;
+      }
+      .antinode-letterbox::before {
+        top: 0;
+        transform: translateY(calc((var(--w) - 1) * 100%));
+      }
+      .antinode-letterbox::after {
+        bottom: 0;
+        transform: translateY(calc((1 - var(--w)) * 100%));
+      }
+
       #hud-root {
         position: fixed;
         inset: 0;

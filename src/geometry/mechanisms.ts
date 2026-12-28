@@ -104,7 +104,7 @@ function createCathedralBellGeometry(radius: number, height: number): THREE.Buff
   ];
   // Three.js LatheGeometry requires bottom->top profile order for outward exterior normals.
   pts.reverse();
-  const geo = new THREE.LatheGeometry(pts, 36);
+  const geo = new THREE.LatheGeometry(pts, 72);
   geo.computeVertexNormals();
   return ensureUv1(geo);
 }
@@ -122,7 +122,7 @@ function createBellStrikeBandGeometry(radius: number, height: number): THREE.Buf
     new THREE.Vector2(radius * 0.885, -height * 0.975),
   ];
   pts.reverse();
-  const geo = new THREE.LatheGeometry(pts, 36);
+  const geo = new THREE.LatheGeometry(pts, 72);
   geo.computeVertexNormals();
   return ensureUv1(geo);
 }
