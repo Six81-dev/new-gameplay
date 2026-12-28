@@ -164,6 +164,8 @@ export interface MemoryBaseline {
   programs: number;
 }
 
+export type CameraMotion = 'full' | 'subtle' | 'off';
+
 export interface CameraOverride {
   pos: [number, number, number];
   target: [number, number, number];
@@ -230,6 +232,8 @@ export interface HudCallbacks {
   onCycleKeyCluster: () => void;
   onSelectOcclusionPreset: (preset: OcclusionPreset) => void;
   onToggleVortexMode: () => void;
+  getCameraMotion: () => CameraMotion;
+  onSelectCameraMotion: (motion: CameraMotion) => void;
   onOpenLeaderboard: () => void;
 }
 

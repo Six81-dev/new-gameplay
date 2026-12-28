@@ -243,6 +243,12 @@ export class InputManager {
       return this.touchFsm.sampleFrame(nowMs, this.device);
     }
 
+    // The camera moves under a resting cursor, so re-read what the cursor is over every tick
+    if (this.mouseOverCanvas) {
+      const under = this.getScreenToWater(this.mouseX, this.mouseY);
+      if (under) this.mouseWorld = under;
+    }
+
     const frame = createEmptyInputFrame('desktop');
     frame.stylusX = this.mouseWorld.x;
     frame.stylusZ = this.mouseWorld.z;
