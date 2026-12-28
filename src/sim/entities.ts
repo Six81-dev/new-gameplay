@@ -9,6 +9,7 @@
  *  - boss: Tidal Automaton w/ 3 rotating wave-deflecting shutters + radial surges
  */
 
+import { hitBoss } from './boss';
 import { getBellBodyPos, strikeBell } from './bells';
 import { awardScore } from './scoring';
 import { WORLD_CONSTANTS, type AmpouleState, type EnemyState, type EnemyType, type SimState } from './types';
@@ -389,26 +390,16 @@ export function stepEnemies(state: SimState, waveField: WaveField, dt: number): 
     e.x += e.vx * dt;
     e.z += e.vz * dt;
 
-    // Chain-Mine Bola impact against Tidal Boss!
+    // Anything thrown hard enough hurts the Tidal Boss
     if (
-      boss &&
+      boss?.alive &&
       e.id !== boss.id &&
-      e.type === 'chain_mine' &&
-      (e.capturedByVortex || Math.hypot(e.vx, e.vz) > 3.2) &&
+      (e.airborne || (e.type === 'chain_mine' && e.capturedByVortex) || Math.hypot(e.vx, e.vz) > 3.2) &&
       Math.hypot(e.x - boss.x, e.z - boss.z) < boss.radius + e.radius + 0.3
     ) {
-      const allBroken = boss.bossShuttersBroken.every(Boolean);
-      const dmg = allBroken ? 2 : 1;
-      boss.hp = Math.max(0, boss.hp - dmg);
-      boss.hitFlash = 1.0;
-      boss.staggerTimer = 0.8;
-      state.events.cameraTraumaAdd += 0.55;
-      awardScore(state, 900, 380);
+      hitBoss(state, boss, e.type === 'chain_mine' ? 2 : 1, false);
       waveField.injectRadialImpulse(boss.x, boss.z, 0.85, 1.4);
       killEnemy(state, e, 600);
-      if (boss.hp <= 0) {
-        killEnemy(state, boss, 3000);
-      }
       continue;
     }
 

@@ -5,9 +5,9 @@ import { createInitialSimState, startMode } from '../sim/stepSim';
 import { HAMMER_POSITIONS, type SimState } from '../sim/types';
 
 const LAYOUTS: Record<string, { aspect: number; f: CameraFraming }> = {
-  desktop: { aspect: 16 / 9, f: { pitchDeg: 45, dist: 21, fov: 35.11, targetY: 0.4, targetZ: -0.35, room: 1 } },
-  landscape: { aspect: 844 / 390, f: { pitchDeg: 45, dist: 21.6, fov: 38, targetY: 0.4, targetZ: -0.35, room: 1 } },
-  portrait: { aspect: 390 / 844, f: { pitchDeg: 62, dist: 32, fov: 52, targetY: 0.4, targetZ: 0.95, room: 0.3 } },
+  desktop: { aspect: 16 / 9, f: { pitchDeg: 34, dist: 14.2, fov: 43, targetY: 0.6, targetZ: 0, room: 1, yawMax: 17 } },
+  landscape: { aspect: 844 / 390, f: { pitchDeg: 34, dist: 14.6, fov: 43, targetY: 0.6, targetZ: 0, room: 1, yawMax: 17 } },
+  portrait: { aspect: 390 / 844, f: { pitchDeg: 36, dist: 24.8, fov: 62, targetY: 0.6, targetZ: 0.6, room: 0.3, yawMax: 12 } },
 };
 
 function play(): SimState {
@@ -36,9 +36,10 @@ function run(rig: CameraRig, s: SimState, seconds: number, each?: () => void): v
 
 describe('CameraRig', () => {
   it('keeps every hammer, bell and the brazier on screen at the extremes of the lean', () => {
-    for (const name of Object.keys(LAYOUTS)) {
+    for (const name of Object.keys(LAYOUTS)) for (let wave = 1; wave <= 8; wave++) {
       for (const [x, z] of [[5, -4], [-5, -4], [5, 4], [-5, 4], [0, 5]] as const) {
         const s = play();
+        s.wave = wave;
         enemyAt(s, x, z);
         s.stylusX = x;
         s.stylusZ = z;
@@ -52,7 +53,7 @@ describe('CameraRig', () => {
         ];
         for (const [label, p] of pts) {
           p.project(cam);
-          expect(Math.max(Math.abs(p.x), Math.abs(p.y)), `${name} ${label} @${x},${z}`).toBeLessThan(1);
+          expect(Math.max(Math.abs(p.x), Math.abs(p.y)), `${name} wave ${wave} ${label} @${x},${z}`).toBeLessThan(1);
         }
       }
     }
@@ -99,7 +100,7 @@ describe('CameraRig', () => {
     run(rig, s, 3, track);
     s.wave++;
     run(rig, s, 4, track);
-    expect(maxStep).toBeLessThan(0.45); // metres per frame, from ~21 m away
+    expect(maxStep).toBeLessThan(0.45); // metres per frame, from ~14 m away
   });
 
   it('is completely still when motion is off', () => {

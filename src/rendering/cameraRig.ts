@@ -18,6 +18,8 @@ const BASIN_R = 5.75;
 const BRAZIER_Z = 5.35;
 const MOTION_SCALE: Record<CameraMotion, number> = { full: 1, subtle: 0.4, off: 0 };
 const SWEEP_S = 2.6;
+/** Each wave is seen from its own side of the pool; the boss is faced head-on. */
+const WAVE_YAW = [0, -13, 13, -9, 15, -15, 10, 0];
 const TRIAD_S = 1.5;
 const PUSH_IN = 0.075;
 
@@ -29,6 +31,8 @@ export interface CameraFraming {
   targetZ: number;
   /** 0..1: how much sideways room this layout has before bells leave the screen. */
   room: number;
+  /** Degrees the play view may orbit before something important leaves the screen. */
+  yawMax: number;
 }
 
 /** Critically damped spring; `v` can be kicked for impacts. */
@@ -64,6 +68,8 @@ export class CameraRig {
   private readonly pitch = new Spring(2.2);
   private readonly zoom = new Spring(2.2);
   private readonly fov = new Spring(3.5);
+  private readonly side = new Spring(0.9);
+  private roam = 0;
   // Fast, self-returning impact layer
   private readonly kickX = new Spring(8);
   private readonly kickZ = new Spring(8);
@@ -93,7 +99,7 @@ export class CameraRig {
 
   /** Forget all motion (demo exit, restarts). */
   reset(): void {
-    for (const s of [this.panX, this.panZ, this.yaw, this.pitch, this.zoom, this.fov,
+    for (const s of [this.panX, this.panZ, this.yaw, this.pitch, this.zoom, this.fov, this.side,
       this.kickX, this.kickZ, this.kickZoom, this.push]) s.reset();
     this.triadTimer = 0;
     this.sweepT = 1;
@@ -179,6 +185,14 @@ export class CameraRig {
       this.held.yaw = this.yaw.x;
       this.panX.v = this.panZ.v = this.yaw.v = 0;
     }
+    if (!aiming) {
+      // Slow orbit on top of the wave's own angle, so the view is never parked
+      this.roam += dt;
+      const base = inMenu ? 0 : WAVE_YAW[(state.wave - 1) % WAVE_YAW.length]!;
+      this.side.step(base + (inMenu ? 0 : Math.sin(this.roam * 0.16) * 5), dt);
+    } else {
+      this.side.v = 0;
+    }
     this.panX.step(this.held.x, dt);
     this.panZ.step(this.held.z, dt);
     this.yaw.step(this.held.yaw, dt);
@@ -207,12 +221,15 @@ export class CameraRig {
     const side = m * f.room;
 
     const triadSwing = this.triadTimer > 0 ? Math.sin((1 - this.triadTimer / TRIAD_S) * Math.PI) * 5 * this.triadSide : 0;
+    const play = Math.max(-f.yawMax, Math.min(f.yawMax, this.side.x + this.yaw.x + triadSwing));
     const yaw =
-      (this.yaw.x + triadSwing) * side +
+      play * m +
       sweep * 24 * this.sweepSide * f.room +
       menu * Math.sin(this.menuTime * 0.11) * 13 * f.room;
-    const pitch =
-      f.pitchDeg + this.pitch.x * m - sweep * 17 - menu * (5 + 3 * Math.sin(this.menuTime * 0.083));
+    const pitch = Math.max(
+      17,
+      f.pitchDeg + this.pitch.x * m - sweep * 15 - menu * (5 + 3 * Math.sin(this.menuTime * 0.083)),
+    );
     const dist =
       f.dist * (1 + (this.zoom.x + this.kickZoom.x) * m - sweep * 0.16);
 

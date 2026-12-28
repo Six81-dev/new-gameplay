@@ -380,6 +380,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   // Desktop ladder: 0 full, 1 half-res AO/reflections + 2K shadows, 2 dpr 1.25, 3 dpr 1, 4 no AO, 5 bilinear water.
   // Laptop and mobile have no full-res extras, so they begin at step 1.
   const governor = new QualityGovernor(5, tier === 'desktop' ? 0 : 1);
+  let pendingQualityStep: number | null = null;
   let lastFrameStamp = 0;
   let viewDistance = 21;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -471,26 +472,26 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     let pitchDeg: number;
     let dist: number;
     let targetZ: number;
-    const targetY = 0.4;
+    const targetY = 0.6;
 
     if (aspect < 1.1) {
       // Phone Portrait
-      vFov = 52.0;
-      pitchDeg = 62.0;
-      dist = 32.0;
-      targetZ = 0.95;
+      vFov = 62.0;
+      pitchDeg = 36.0;
+      dist = 24.8;
+      targetZ = 0.6;
     } else if (isMobile || aspect < 1.35) {
       // Phone Landscape / Tablet
-      vFov = 38.0;
-      pitchDeg = 45.0;
-      dist = 21.6;
-      targetZ = -0.35;
+      vFov = 43.0;
+      pitchDeg = 34.0;
+      dist = 14.6;
+      targetZ = 0.0;
     } else {
       // Desktop (16:9+ 32 mm equiv.)
-      vFov = 35.11;
-      pitchDeg = 45.0;
-      dist = 21.0;
-      targetZ = -0.35;
+      vFov = 43.0;
+      pitchDeg = 34.0;
+      dist = 14.2;
+      targetZ = 0.0;
     }
 
     if (viewDistance !== dist) {
@@ -506,6 +507,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       targetY,
       targetZ,
       room: aspect < 1.1 ? 0.3 : 1,
+      yawMax: aspect < 1.1 ? 12 : 17,
     });
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -936,6 +938,10 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
       const frameStart = performance.now();
       lastSimMs = simMs;
+      if (pendingQualityStep !== null) {
+        applyQualityStep(pendingQualityStep);
+        pendingQualityStep = null;
+      }
 
       if (freezeRemainingMs > 0) {
         freezeRemainingMs = Math.max(0, freezeRemainingMs - dt * 1000);
@@ -1078,7 +1084,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       const interval = lastFrameStamp > 0 ? frameStart - lastFrameStamp : 0;
       lastFrameStamp = frameStart;
       const nextStep = governor.sample(interval);
-      if (nextStep !== null) applyQualityStep(Math.max(tier === 'desktop' ? 0 : 1, nextStep));
+      // Resizing wipes the canvas, so never do it after drawing: that showed as a black frame
+      if (nextStep !== null) pendingQualityStep = Math.max(tier === 'desktop' ? 0 : 1, nextStep);
     },
 
     getProjectedMetrics(state: SimState): ProjectedBasinMetrics {
