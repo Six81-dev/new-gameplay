@@ -288,7 +288,34 @@ export class WaveField implements WaveFieldView {
       this.hNext = prev;
     }
 
+    this.conserveVolume();
     this.packRGBA16F();
+  }
+
+  /**
+   * Water is incompressible: impulses must move it around, never add or drain it.
+   * Neumann walls leave the k = 0 (mean height) mode undamped, so without this the
+   * basin slowly overfills from hammer hits and drains below its floor after a vacuum.
+   */
+  private conserveVolume(): void {
+    const { hCurr, hPrev, mask } = this;
+    let sumCurr = 0;
+    let sumPrev = 0;
+    let wet = 0;
+    for (let k = 0; k < mask.length; k++) {
+      if (mask[k] === 0) continue;
+      sumCurr += hCurr[k]!;
+      sumPrev += hPrev[k]!;
+      wet++;
+    }
+    if (wet === 0) return;
+    const meanCurr = sumCurr / wet;
+    const meanPrev = sumPrev / wet;
+    for (let k = 0; k < mask.length; k++) {
+      if (mask[k] === 0) continue;
+      hCurr[k] = hCurr[k]! - meanCurr;
+      hPrev[k] = hPrev[k]! - meanPrev;
+    }
   }
 
   /**

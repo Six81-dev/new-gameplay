@@ -25,6 +25,9 @@ export interface PlumeUniforms {
   uFogColor: THREE.IUniform<THREE.Color>;
   uFogDensity: THREE.IUniform<number>;
   uOverdrive: THREE.IUniform<number>;
+  uOpaqueColor: THREE.IUniform<THREE.Texture | null>;
+  uResolution: THREE.IUniform<THREE.Vector2>;
+  uSkyTint: THREE.IUniform<THREE.Color>;
 }
 
 const CROWN_PLUME_VERT = /* glsl */ `
@@ -39,6 +42,12 @@ varying vec2 vUv;
 void main() {
   vUv = uv;
   vec3 pos = position;
+
+  // Wobble both shells so the silhouette never looks lathe-turned
+  float a = uv.x * 6.28318;
+  float wob = sin(a * 2.0 + uv.y * 9.0 - uTime * 11.0) * 0.6 + sin(a * 3.0 - uv.y * 15.0 - uTime * 17.0) * 0.4;
+  pos.xz *= 1.0 + wob * 0.11 * uv.y;
+  pos.xz += vec2(sin(uTime * 7.0 + uv.y * 4.0), cos(uTime * 6.0 + uv.y * 5.0)) * 0.045 * uv.y * uv.y;
 
   // Subtle outward liquid billow as crown rises and opens
   float flare = sin(uProgress * 3.14159265) * (0.06 + 0.08 * uStrength) * uv.y * uv.y;
@@ -66,6 +75,9 @@ uniform vec3 uGroundBounce;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform float uOverdrive;
+uniform sampler2D uOpaqueColor;
+uniform vec2 uResolution;
+uniform vec3 uSkyTint;
 
 varying vec3 vNormalW;
 varying vec3 vWorldPos;
@@ -105,45 +117,46 @@ void main() {
   // Fresnel rim glinting off thin water curtain
   float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 3.6);
 
-  // Vertical breakup foam ribbons so sheet reads as physical splash water
-  float ribbon = noise2(vec2(vUv.x * 16.0, vUv.y * 5.0 - uTime * 2.6)) * 0.65 +
-                 noise2(vec2(vUv.x * 32.0 + 3.1, vUv.y * 11.0 - uTime * 4.2)) * 0.35;
-  float heightFade = smoothstep(0.0, 0.14, vUv.y) *
-                     (1.0 - smoothstep(0.66, 1.0, vUv.y) * (1.0 - ribbon * 0.65));
+  float jet = step(1.5, vUv.x);
+  float u = fract(vUv.x);
+  float h = vUv.y;
 
-  // Temporal lifecycle fade: explosive crisp onset -> wispy misty collapse
-  float lifeAlpha = smoothstep(0.0, 0.12, uProgress) * (1.0 - smoothstep(0.45, 1.0, uProgress));
+  // Streaks carried up the sheet (periodic in u, so there is no seam)
+  vec2 ring = vec2(cos(u * 6.28318), sin(u * 6.28318));
+  float streak = noise2(ring * 6.0 + vec2(h * 2.2 - uTime * 2.6, 3.1)) * 0.6 +
+                 noise2(ring * 15.0 + vec2(h * 5.0 - uTime * 4.2, 7.7)) * 0.4;
 
-  // Aerated cool water body -> sunlit silver-white foam tip
-  vec3 waterBody = mix(
-    vec3(0.11, 0.21, 0.26),
-    vec3(0.76, 0.85, 0.90),
-    smoothstep(0.30, 0.86, vUv.y * 0.72 + ribbon * 0.55)
-  );
-  vec3 litColor = waterBody * (
-    uKeyColor * wrap * uKeyIntensity * 0.36 +
-    uSkyColor * 0.44 +
-    uGroundBounce * 0.18
-  );
+  // The crown tears from the lip down; the jet stays solid and only breaks up late
+  float tear = mix(h * 0.72 + uProgress * 0.55, h * 0.30 + uProgress * 0.62 - 0.12, jet);
+  float solid = smoothstep(tear - 0.10, tear + 0.06, streak + 0.24);
+  float lifeAlpha = smoothstep(0.0, 0.06, uProgress) * (1.0 - smoothstep(0.72, 1.0, uProgress));
 
-  // Translucent Mie forward-scatter & crisp Fresnel rim
-  litColor += uKeyColor * (mie * (0.45 + 0.55 * vUv.y) + fresnel * 0.54) * min(uKeyIntensity * 0.34, 1.35);
+  // Real water: refract what is behind, reflect sky at the edges, aerate towards tips and tears
+  vec2 screenUv = gl_FragCoord.xy / uResolution;
+  vec3 viewN = normalize((viewMatrix * vec4(N, 0.0)).xyz + vec3(streak - 0.5, 0.0, 0.0) * 0.5);
+  vec3 behind = texture2D(uOpaqueColor, clamp(screenUv - viewN.xy * mix(0.012, 0.020, jet), 0.002, 0.998)).rgb;
+  vec3 absorb = mix(vec3(0.80, 0.92, 0.95), vec3(0.52, 0.78, 0.84), jet);
+  vec3 litColor = behind * absorb;
+  litColor = mix(litColor, uSkyTint * 1.1, clamp(fresnel, 0.0, 0.55));
 
-  // Dead-center overdrive silver-white crest highlight (feeds Bloom 1.30 cleanly!)
-  float crownTip = smoothstep(0.54, 0.94, vUv.y) * (0.45 + 0.55 * uDeadCenter) * (0.55 + 0.45 * uStrength);
-  litColor += vec3(0.88, 0.94, 1.04) * crownTip * (0.38 + 0.42 * uOverdrive) * (1.0 - uProgress * 0.55);
+  vec3 H = normalize(uKeyDir + V);
+  float spec = pow(clamp(dot(normalize(N + vec3(streak - 0.5) * 0.35), H), 0.0, 1.0), 90.0);
+  litColor += uKeyColor * uKeyIntensity * spec * 0.9;
+  litColor += uKeyColor * mie * 0.22 * min(uKeyIntensity * 0.34, 1.35);
+
+  float edge = 1.0 - smoothstep(tear + 0.02, tear + 0.26, streak + 0.24);
+  float foam = clamp(edge * 0.85 + smoothstep(0.40, 0.72, streak) * (0.50 + 0.45 * h), 0.0, 1.0);
+  vec3 foamLit = vec3(0.86, 0.92, 0.96) * (uKeyColor * wrap * uKeyIntensity * 0.26 + uSkyColor * 0.50 + uGroundBounce * 0.18);
+  litColor = mix(litColor, foamLit, foam * 0.82);
+  litColor += vec3(1.05, 0.98, 0.82) * smoothstep(0.55, 1.0, h) * uDeadCenter * (0.30 + 0.45 * uOverdrive) * foam;
 
   // Scene atmospheric fog
   float camDist = length(cameraPosition - vWorldPos);
   float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
   litColor = mix(litColor, uFogColor, clamp(fogFactor, 0.0, 0.95));
 
-  // Strictly premultiplied alpha-blended lit translucent water — NEVER additive!
-  float alpha = clamp(
-    heightFade * (0.40 + 0.50 * ribbon) * (0.42 + 0.58 * fresnel) * lifeAlpha,
-    0.0,
-    0.92
-  );
+  // Refraction already contains the background, so the body can be nearly opaque
+  float alpha = clamp(solid * lifeAlpha * mix(0.80, 0.94, max(jet, foam)) * smoothstep(0.0, 0.05, h), 0.0, 0.96);
   if (alpha < 0.015) discard;
 
   gl_FragColor = vec4(litColor * alpha, alpha);
@@ -168,6 +181,9 @@ export function createCrownPlumeMaterial(): THREE.ShaderMaterial {
     uFogColor: { value: new THREE.Color(0x1b2029) },
     uFogDensity: { value: 0.018 },
     uOverdrive: { value: 0 },
+    uOpaqueColor: { value: null },
+    uResolution: { value: new THREE.Vector2(1280, 720) },
+    uSkyTint: { value: new THREE.Color(0x8fb0d8) },
   };
 
   return new THREE.ShaderMaterial({
@@ -195,6 +211,8 @@ uniform vec3 uKeyDir;
 varying float vLife;
 varying float vSeed;
 varying float vMie;
+varying vec3 vNw;
+varying vec3 vVw;
 
 void main() {
   vLife = aLife;
@@ -208,12 +226,20 @@ void main() {
   vec3 V = normalize(cameraPosition - worldPos.xyz);
   float cosT = clamp(dot(V, -uKeyDir), 0.0, 1.0);
   vMie = pow(cosT, 3.0);
+  vVw = V;
+  vNw = normal;
+  #ifdef USE_INSTANCING
+    vNw = mat3(instanceMatrix) * normal;
+  #endif
 
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
 `;
 
 const DROPLET_FRAG = /* glsl */ `
+uniform vec3 uKeyDir;
+varying vec3 vNw;
+varying vec3 vVw;
 uniform vec3 uKeyColor;
 uniform float uKeyIntensity;
 
@@ -223,10 +249,14 @@ varying float vMie;
 
 void main() {
   if (vLife <= 0.01) discard;
-  float alpha = clamp(smoothstep(0.0, 0.25, vLife) * (0.62 + 0.30 * vSeed), 0.0, 0.92);
-  float rim = 0.55 + 1.25 * vMie;
-  vec3 tint = mix(vec3(0.68, 0.80, 0.89), vec3(1.18, 1.22, 1.28), vSeed * 0.6 + vMie * 0.4);
-  vec3 col = tint * mix(vec3(0.72, 0.82, 0.90), uKeyColor, 0.48) * rim * min(0.58 + uKeyIntensity * 0.16, 1.48);
+  vec3 N = normalize(vNw);
+  float ndv = clamp(dot(N, normalize(vVw)), 0.0, 1.0);
+  float rimF = pow(1.0 - ndv, 2.5);
+  float spec = pow(clamp(dot(N, normalize(uKeyDir + normalize(vVw))), 0.0, 1.0), 48.0);
+  float alpha = clamp(smoothstep(0.0, 0.25, vLife) * (0.34 + 0.55 * rimF + spec), 0.0, 0.95);
+  vec3 col = mix(vec3(0.42, 0.55, 0.62), vec3(0.95, 1.02, 1.08), rimF) * mix(vec3(0.8, 0.9, 1.0), uKeyColor, 0.5) *
+             min(0.45 + uKeyIntensity * 0.12, 1.2) * (0.8 + 0.5 * vMie);
+  col += uKeyColor * uKeyIntensity * spec * 0.8;
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;

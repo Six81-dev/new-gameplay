@@ -362,7 +362,8 @@ export function stepEnemies(state: SimState, waveField: WaveField, dt: number): 
     // Wave gradient buoyant push when grounded in water
     if (!e.airborne) {
       const h = waveField.sampleHeight(e.x, e.z);
-      e.y = h * 0.6;
+      // Ride the surface (small freeboard), but never clip through the basin floor in a crater
+      e.y = Math.max(h + 0.06, -0.45);
       const grad = waveField.sampleGradient(e.x, e.z);
       const slopeFactor = e.type === 'boss' ? 0.05 : e.type === 'rammer' ? 1.9 : 2.5;
       e.vx -= grad.dhdx * slopeFactor * dt;

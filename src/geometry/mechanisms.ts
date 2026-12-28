@@ -22,6 +22,7 @@ import {
   ensureUv1,
   safeComputeTangents,
 } from './helpers';
+import { createFlameMaterial, createFlameQuad } from './flames';
 
 /**
  * Generates a helical spring TubeGeometry along a CatmullRomCurve3.
@@ -589,16 +590,11 @@ export function createMechanisms(mats: PbrMaterialLibrary, state: SimState): Mec
   bEmbers.position.y = 0.76;
   brazierGroup.add(bEmbers);
 
-  const sanctuaryFlameMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.48, 0.68, 0.20),
-    transparent: true,
-    opacity: 0.90,
-    depthWrite: false,
-  });
+  const sanctuaryFlameMat = createFlameMaterial();
   ownedMaterials.add(sanctuaryFlameMat);
-  const sanctuaryFlameGeo = createBeveledCylinder(0.02, 0.28, 0.62, 12, 0.04, 2);
+  const sanctuaryFlameGeo = createFlameQuad(1.0, 1.3);
   const sanctuaryFlame = new THREE.Mesh(sanctuaryFlameGeo, sanctuaryFlameMat);
-  sanctuaryFlame.position.y = 1.04;
+  sanctuaryFlame.position.y = 0.78;
   brazierGroup.add(sanctuaryFlame);
 
   const sanctuaryLight = new THREE.PointLight(0xff9a44, 9.5, 11.5, 2);
@@ -662,7 +658,9 @@ export function createMechanisms(mats: PbrMaterialLibrary, state: SimState): Mec
 
         // Ease strikeAnim 1->0 from dramatic downward impact onto cocked rest pose.
         const strikeEase = hs.strikeAnim * hs.strikeAnim;
-        pivot.rotation.x = THREE.MathUtils.lerp(0.42, -0.50, strikeEase);
+        // Follow-through: the arm overshoots its cocked rest pose and settles
+        const settle = Math.sin((1 - hs.strikeAnim) * Math.PI * 3) * hs.strikeAnim * 0.14;
+        pivot.rotation.x = THREE.MathUtils.lerp(0.42, -0.50, strikeEase) + settle;
         cam.rotation.x = hs.camAngle;
         spring.scale.y = THREE.MathUtils.lerp(1.0, 1.38, strikeEase);
 
@@ -731,6 +729,7 @@ export function createMechanisms(mats: PbrMaterialLibrary, state: SimState): Mec
         0.88 + 0.25 * flicker + hitFlash * 0.65,
         0.94 + 0.12 * flicker + hitFlash * 0.35,
       );
+      sanctuaryFlameMat.uniforms.uTime!.value = time;
       sanctuaryLight.intensity = (simState.mood === 'twilight' ? 14.5 : 6.5) * flicker + hitFlash * 10.0;
 
       for (let s = 0; s < brazierSealMeshes.length; s++) {

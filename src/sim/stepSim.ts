@@ -3,7 +3,7 @@
  * 100% DOM-free, Three-free, zero external imports.
  */
 
-import { createInitialBells, stepBellsAndTriad, syncTriadMarkers } from './bells';
+import { createInitialBells, stepBellsAndTriad, strikeBell, syncTriadMarkers } from './bells';
 import { createEnemy, stepAmpoules, stepEnemies } from './entities';
 import { getDailySeed, hashState } from './prng';
 import {
@@ -42,6 +42,22 @@ interface SimAuxState {
   waveFronts: WaveFrontRecord[];
   spikeCooldowns: Array<{ x: number; z: number; timer: number }>;
   overdriveLatched: boolean;
+  /** Seconds each early hammer press stays remembered while that hammer re-cocks. */
+  hammerBuffer: Record<HammerCorner, number>;
+  vacuumBuffer: { timer: number; x: number; z: number };
+  /** Scripted bell strikes, applied inside the next tick so their events survive clearEvents(). */
+  queuedStrikes: Array<{ bellId: number; intensity: number; viaBola: boolean }>;
+}
+
+/** Presses up to this early are honoured the moment the cooldown ends. */
+export const INPUT_BUFFER_S = 0.13;
+
+function createInputBuffers(): Pick<SimAuxState, 'hammerBuffer' | 'vacuumBuffer' | 'queuedStrikes'> {
+  return {
+    hammerBuffer: { NW: 0, NE: 0, SW: 0, SE: 0 },
+    vacuumBuffer: { timer: 0, x: 0, z: 0 },
+    queuedStrikes: [],
+  };
 }
 
 const AUX_MAP = new WeakMap<SimState, SimAuxState>();
@@ -56,6 +72,7 @@ function getOrCreateAux(state: SimState): SimAuxState {
       waveFronts: [],
       spikeCooldowns: [],
       overdriveLatched: state.overdriveActive,
+      ...createInputBuffers(),
     };
     AUX_MAP.set(state, aux);
   }
@@ -67,12 +84,18 @@ export function getWaveField(state: SimState): WaveField {
   return getOrCreateAux(state).waveField;
 }
 
+/** Queue a scripted bell strike (demo theater); it fires on the next unfrozen tick. */
+export function queueBellStrike(state: SimState, bellId: number, intensity: number, viaBola: boolean): void {
+  getOrCreateAux(state).queuedStrikes.push({ bellId, intensity, viaBola });
+}
+
 /** Reset the wave heightfield and transient spike-detection records to flat calm water. */
 export function clearWaveField(state: SimState): void {
   const aux = getOrCreateAux(state);
   aux.waveField.clear();
   aux.waveFronts.length = 0;
   aux.spikeCooldowns.length = 0;
+  Object.assign(aux, createInputBuffers());
 }
 
 function createEmptyEvents(): SimEvents {
@@ -230,6 +253,7 @@ export function createInitialSimState(mode: GameMode = 'trials', seed?: number):
     waveFronts: [],
     spikeCooldowns: [],
     overdriveLatched: false,
+    ...createInputBuffers(),
   });
 
   state.stateHash = hashState(state);
@@ -294,6 +318,7 @@ export function startMode(state: SimState, mode: GameMode, seed?: number): void 
 
   aux.waveFronts.length = 0;
   aux.spikeCooldowns.length = 0;
+  Object.assign(aux, createInputBuffers());
   aux.waveField.clear();
 
   clearEvents(state.events);
@@ -317,6 +342,7 @@ export function startWaveDirect(state: SimState, waveNum: number): void {
   state.ampoules.length = 0;
   aux.waveFronts.length = 0;
   aux.spikeCooldowns.length = 0;
+  Object.assign(aux, createInputBuffers());
   aux.waveField.clear();
 
   state.seals = WORLD_CONSTANTS.MAX_SEALS;
@@ -431,6 +457,12 @@ export function stepSim(
   state.tick += 1;
   state.elapsedTime += dt;
 
+  for (const q of aux.queuedStrikes) {
+    const bell = state.bells.find((b) => b.id === q.bellId);
+    if (bell) strikeBell(state, bell, q.intensity, q.viaBola);
+  }
+  aux.queuedStrikes.length = 0;
+
   // Keep elliptical basin mask synchronized
   if (aux.waveField.isElliptical() !== state.ellipticalBasin) {
     aux.waveField.setElliptical(state.ellipticalBasin);
@@ -492,12 +524,19 @@ export function stepSim(
         state.onboarding.chordHit = true;
       }
     }
-  } else if (input.hammersTriggered.length > 0) {
+  } else {
     let firedCount = 0;
-    for (let i = 0; i < input.hammersTriggered.length; i++) {
-      const corner = input.hammersTriggered[i];
-      if (corner && fireHammer(state, aux, corner, 1.0)) {
+    for (let i = 0; i < ALL_CORNERS.length; i++) {
+      const corner = ALL_CORNERS[i]!;
+      const pressed = input.hammersTriggered.includes(corner);
+      const buffered = aux.hammerBuffer[corner] > 0;
+      aux.hammerBuffer[corner] = Math.max(0, aux.hammerBuffer[corner] - dt);
+      if (!pressed && !buffered) continue;
+      if (fireHammer(state, aux, corner, 1.0)) {
         firedCount += 1;
+        aux.hammerBuffer[corner] = 0;
+      } else if (pressed) {
+        aux.hammerBuffer[corner] = INPUT_BUFFER_S;
       }
     }
     if (firedCount > 0 && state.onboarding.active && state.onboarding.step === 0) {
@@ -576,8 +615,14 @@ export function stepSim(
 
   // 6. Localized 2.6 m SPACE Vacuum Phase-Inversion Kernel
   state.vacuumCooldown = Math.max(0, state.vacuumCooldown - dt);
-  if (input.vacuumTrigger && state.vacuumCooldown <= 0) {
-    const vt = input.vacuumTarget ?? { x: state.stylusX, z: state.stylusZ };
+  aux.vacuumBuffer.timer = Math.max(0, aux.vacuumBuffer.timer - dt);
+  if (input.vacuumTrigger) {
+    const aim = input.vacuumTarget ?? { x: state.stylusX, z: state.stylusZ };
+    aux.vacuumBuffer = { timer: INPUT_BUFFER_S, x: aim.x, z: aim.z };
+  }
+  if (aux.vacuumBuffer.timer > 0 && state.vacuumCooldown <= 0) {
+    const vt = aux.vacuumBuffer;
+    aux.vacuumBuffer.timer = 0;
     const clampedVt = clampStylusPos(vt.x, vt.z);
     state.vacuumCooldown = WORLD_CONSTANTS.VACUUM_COOLDOWN;
 

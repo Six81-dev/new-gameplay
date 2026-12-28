@@ -2,7 +2,7 @@
  * src/rendering/planarReflection.ts
  * Half-res CSS-capped linear HDR planar reflection pass across y = 0 (Desktop tier).
  *
- * - Resolution strictly capped to min(960, floor(cssW * 0.5)) x min(540, floor(cssH * 0.5))
+ * - Full CSS resolution (cap 1920x1080) at top quality, half (cap 960x540) on lower steps
  * - Linear HalfFloatType target (safe fallback to UnsignedByteType if FBO incomplete)
  * - ZERO tone mapping (renderer.toneMapping stays THREE.NoToneMapping)
  * - Mirrors camera vertically across y = 0 with up = (0, -1, 0) so winding stays FrontSide
@@ -16,6 +16,8 @@ export interface PlanarReflectionPass {
   readonly texture: THREE.Texture;
   readonly isHalfFloat: boolean;
   setSize: (cssWidth: number, cssHeight: number) => void;
+  /** Full-resolution reflections for the top quality step, half resolution otherwise. */
+  setFullRes: (full: boolean) => void;
   render: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -65,9 +67,11 @@ export function createPlanarReflection(
   const isHalfFloat = canUseHalfFloat;
   const textureType = isHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
 
+  let fullRes = true;
+  let lastCss: [number, number] = [cssWidth, cssHeight];
   const computeDims = (cw: number, ch: number): [number, number] => [
-    Math.max(2, Math.min(960, Math.floor(cw * 0.5))),
-    Math.max(2, Math.min(540, Math.floor(ch * 0.5))),
+    Math.max(2, Math.min(fullRes ? 1920 : 960, Math.floor(cw * (fullRes ? 1 : 0.5)))),
+    Math.max(2, Math.min(fullRes ? 1080 : 540, Math.floor(ch * (fullRes ? 1 : 0.5)))),
   ];
 
   const [initW, initH] = computeDims(cssWidth, cssHeight);
@@ -97,10 +101,16 @@ export function createPlanarReflection(
     },
     isHalfFloat,
     setSize(cw: number, ch: number): void {
+      lastCss = [cw, ch];
       const [w, h] = computeDims(cw, ch);
       if (rt.width !== w || rt.height !== h) {
         rt.setSize(w, h);
       }
+    },
+    setFullRes(full: boolean): void {
+      fullRes = full;
+      const [w, h] = computeDims(lastCss[0], lastCss[1]);
+      if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
     },
     render(
       r: THREE.WebGLRenderer,

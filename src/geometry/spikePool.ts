@@ -4,8 +4,8 @@
  * Custom ShaderMaterials are injected at runtime by renderEngine.ts via injectMaterials(...).
  *
  * Pools:
- * - N = 8 sculpted fluted conical breaking crown-plume meshes
- * - 768 (desktop/laptop) / 384 (mobile) instanced Mie droplet teardrops
+ * - N = 8 torn crown sheet + solid jet splash meshes
+ * - 1536 (desktop/laptop) / 512 (mobile) instanced Mie droplet teardrops
  * - 192 instanced clapper spark needles (gravity + water bounce)
  * - 160 instanced floating oculus dust motes (sinusoidal curl drift)
  */
@@ -21,53 +21,71 @@ const DUST_COUNT = 160;
 const GRAVITY = -9.81;
 
 /**
- * Generates a sculpted fluted conical breaking crown-plume BufferGeometry
- * (flared suction skirt -> concave hydraulic column -> 12 vertical flutes -> curled breaking lip).
+ * Splash geometry in two shells sharing one buffer, told apart by uv.x:
+ *  - uv.x in [0, 1]: short outward-curling crown sheet, torn into points by the shader
+ *  - uv.x in [2, 3]: central sheaf of jets that neck and bead towards their tips
  */
-function createCrownPlumeGeometry(radialSegs = 40, heightSegs = 18): THREE.BufferGeometry {
+function createCrownPlumeGeometry(radialSegs = 72, heightSegs = 36): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  for (let iy = 0; iy <= heightSegs; iy++) {
-    const v = iy / heightSegs;
-    const y = v * 2.85; // nominal peak height scaled by spike strength
-
-    // Base skirt flares cleanly into water surface, narrows into jet, curls outward at crest crown.
-    const skirt = Math.exp(-v * 6.5) * 0.62;
-    const waist = 0.24 + (1.0 - v) * 0.16;
-    const crownFlare = THREE.MathUtils.smoothstep(v, 0.72, 1.0) * 0.26;
-    const crownCurlDrop = THREE.MathUtils.smoothstep(v, 0.88, 1.0) * 0.18;
-    const baseR = waist + skirt + crownFlare;
-
-    // 12 vertical fluted ribs strongest along column body and crest lip.
-    const fluteMask = THREE.MathUtils.smoothstep(v, 0.08, 0.35);
-
-    for (let ix = 0; ix <= radialSegs; ix++) {
-      const u = ix / radialSegs;
-      const phi = u * Math.PI * 2;
-      const rib =
-        Math.sin(phi * 12) * 0.065 * fluteMask +
-        Math.cos(phi * 6 + v * 3.0) * 0.025 * fluteMask;
-      const tipJitter = Math.sin(phi * 8 + 0.5) * 0.09 * THREE.MathUtils.smoothstep(v, 0.75, 1.0);
-      const r = Math.max(0.06, baseR + rib);
-
-      positions.push(Math.cos(phi) * r, y - crownCurlDrop + tipJitter, Math.sin(phi) * r);
-      uvs.push(u, v);
+  const addShell = (
+    part: number,
+    segs: number,
+    shape: (v: number, phi: number) => [number, number],
+    axis: (v: number) => [number, number] = () => [0, 0],
+  ): void => {
+    const base = positions.length / 3;
+    for (let iy = 0; iy <= heightSegs; iy++) {
+      const v = iy / heightSegs;
+      const [ax, az] = axis(v);
+      for (let ix = 0; ix <= segs; ix++) {
+        const u = ix / segs;
+        const phi = u * Math.PI * 2;
+        const [r, y] = shape(v, phi);
+        positions.push(ax + Math.cos(phi) * r, y, az + Math.sin(phi) * r);
+        uvs.push(u + part, v);
+      }
     }
-  }
-
-  const stride = radialSegs + 1;
-  for (let iy = 0; iy < heightSegs; iy++) {
-    for (let ix = 0; ix < radialSegs; ix++) {
-      const a = iy * stride + ix;
-      const b = a + 1;
-      const c = (iy + 1) * stride + ix;
-      const d = c + 1;
-      indices.push(a, c, b);
-      indices.push(b, c, d);
+    const stride = segs + 1;
+    for (let iy = 0; iy < heightSegs; iy++) {
+      for (let ix = 0; ix < segs; ix++) {
+        const p = base + iy * stride + ix;
+        indices.push(p, p + stride, p + 1, p + 1, p + stride, p + stride + 1);
+      }
     }
-  }
+  };
+
+  // Crown: rises steeply, then the lip leans out and droops between uneven points
+  addShell(0, radialSegs, (v, phi) => {
+    const points = 0.5 + 0.5 * Math.sin(phi * 9 + Math.sin(phi * 4) * 0.9);
+    const lean = v * v;
+    return [0.50 + 0.10 * v + lean * (0.34 + 0.16 * points), v * (0.82 + 0.38 * points) - lean * 0.12];
+  });
+
+  // Jet: a tight sheaf of ligaments of uneven height, each necking and beading towards its tip
+  const strands = [
+    { h: 2.85, r: 0.150, off: 0.00, dir: 0.0, lean: 0.05 },
+    { h: 2.25, r: 0.095, off: 0.10, dir: 0.6, lean: 0.20 },
+    { h: 1.90, r: 0.105, off: 0.12, dir: 2.3, lean: 0.26 },
+    { h: 2.45, r: 0.075, off: 0.09, dir: 3.5, lean: 0.17 },
+    { h: 1.45, r: 0.090, off: 0.14, dir: 4.6, lean: 0.38 },
+    { h: 1.15, r: 0.070, off: 0.16, dir: 5.6, lean: 0.52 },
+    { h: 1.65, r: 0.060, off: 0.13, dir: 1.5, lean: 0.44 },
+  ];
+  strands.forEach((st, k) => {
+    addShell(2, 12, (v) => {
+      const taper = Math.pow(1 - v, 0.62) + 0.10;
+      const bead = 1 + 0.34 * Math.sin(v * 21 + k * 1.9) * v;
+      const close = Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, (v - 0.94) / 0.06), 2)));
+      return [Math.max(0.001, (st.r * taper * bead + Math.exp(-v * 9) * 0.16) * close), v * st.h];
+    }, (v) => {
+      const d = st.off * (1 - v * 0.3) + st.lean * v * v;
+      const swing = st.dir + v * 0.9;
+      return [Math.cos(swing) * d, Math.sin(swing) * d];
+    });
+  });
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -170,7 +188,7 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
   const group = new THREE.Group();
   group.name = 'SpikePoolRig';
 
-  const dropletCount = tier === 'mobile' ? 384 : 768;
+  const dropletCount = tier === 'mobile' ? 512 : 1536;
   const rng = seededRandom(0x5350494b); // 'SPIK'
 
   // Temporary invisible placeholder materials replaced by injectMaterials().
@@ -188,7 +206,7 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
   };
 
   // --- 1. Sculpted Fluted Crown Plume Pool (N = 8) ---
-  const crownGeo = createCrownPlumeGeometry(40, 18);
+  const crownGeo = createCrownPlumeGeometry(tier === 'mobile' ? 40 : 72, tier === 'mobile' ? 20 : 36);
   const crowns: CrownSlot[] = [];
   for (let i = 0; i < CROWN_COUNT; i++) {
     const mesh = new THREE.Mesh(crownGeo, makePlaceholder());
@@ -221,7 +239,7 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
     });
   }
 
-  // --- 2. Backlit Mie Droplet InstancedMesh (768 desktop/laptop, 384 mobile) ---
+  // --- 2. Backlit Mie Droplet InstancedMesh (1536 desktop/laptop, 512 mobile) ---
   const dropletGeo = createDropletGeometry();
   const dropletLifeAttr = new THREE.InstancedBufferAttribute(new Float32Array(dropletCount), 1);
   const dropletSeedAttr = new THREE.InstancedBufferAttribute(new Float32Array(dropletCount), 1);
@@ -384,7 +402,7 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
       }
 
       // Emit ballistic backlit Mie droplet burst into ring buffer.
-      const burstCount = tier === 'mobile' ? 48 : 88;
+      const burstCount = tier === 'mobile' ? 64 : 180;
       for (let k = 0; k < burstCount; k++) {
         const idx = droplets.cursor;
         droplets.cursor = (droplets.cursor + 1) % droplets.count;
@@ -402,7 +420,7 @@ export function createSpikePool(tier: QualityTier): SpikePoolRig {
         droplets.vz[idx] = Math.sin(angle) * speedH;
         droplets.age[idx] = 0;
         droplets.life[idx] = 0.58 + rng() * 0.72;
-        droplets.scale[idx] = (0.7 + rng() * 1.25) * (deadCenter ? 1.25 : 1.0);
+        droplets.scale[idx] = (0.22 + Math.pow(rng(), 3) * 1.05) * (deadCenter ? 1.2 : 1.0);
         droplets.seed[idx] = rng();
         droplets.active[idx] = 1;
         dropletSeedAttr.setX(idx, droplets.seed[idx] ?? 0);
