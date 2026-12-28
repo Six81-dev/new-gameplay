@@ -61,7 +61,7 @@ void main() {
   // Fade gracefully near top oculus rim and down onto water plane
   float vert = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
   // Subtle drifting atmospheric dust streaks
-  float drift = 0.72 + 0.28 * noise2(vec2(vUv.x * 7.0 + uTime * 0.04, vUv.y * 2.5 - uTime * 0.06));
+  float drift = 0.72 + 0.28 * noise2(vec2(cos(vUv.x * 6.28318), sin(vUv.x * 6.28318)) * 2.2 + vec2(uTime * 0.04, vUv.y * 2.5 - uTime * 0.06));
   float alpha = edge * vert * drift * uOpacity;
   if (alpha < 0.002) discard;
   gl_FragColor = vec4(uColor * alpha, alpha);

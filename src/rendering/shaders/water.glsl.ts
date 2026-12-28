@@ -22,6 +22,12 @@ import * as THREE from 'three';
 export interface WaterUniforms {
   [uniform: string]: THREE.IUniform<unknown>;
   uWaveTex: THREE.IUniform<THREE.DataTexture>;
+  uWavePrevTex: THREE.IUniform<THREE.DataTexture>;
+  uWaveMix: THREE.IUniform<number>;
+  uShadowMap: THREE.IUniform<THREE.Texture | null>;
+  uShadowMatrix: THREE.IUniform<THREE.Matrix4>;
+  uShadowTexel: THREE.IUniform<number>;
+  uHasShadow: THREE.IUniform<number>;
   uOpaqueColor: THREE.IUniform<THREE.Texture>;
   uOpaqueDepth: THREE.IUniform<THREE.Texture>;
   uPlanarTex: THREE.IUniform<THREE.Texture>;
@@ -64,6 +70,8 @@ const WATER_VERTEX_SHADER = /* glsl */ `
 precision highp float;
 
 uniform sampler2D uWaveTex;
+uniform sampler2D uWavePrevTex;
+uniform float uWaveMix;
 uniform float uWorldSpan;
 uniform float uBasinRadius;
 uniform float uElliptical;
@@ -75,7 +83,8 @@ out vec2 vWaveUv;
 out float vEdgeMask;
 
 vec4 sampleWaveBilinear(vec2 uv) {
-  return texture(uWaveTex, clamp(uv, 0.004, 0.996));
+  vec2 c = clamp(uv, 0.004, 0.996);
+  return mix(texture(uWavePrevTex, c), texture(uWaveTex, c), uWaveMix);
 }
 
 // Fast 4-tap smooth cubic B-spline reconstruction (zero ringing, zero overshoot)
@@ -90,9 +99,10 @@ vec4 sampleWaveSmooth(vec2 uv) {
   vec2 f2 = f * f;
   vec2 f3 = f2 * f;
 
-  vec2 w0 = f2 - 0.5 * (f3 + f);
-  vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
-  vec2 w3 = 0.5 * (f3 - f2);
+  // Cubic B-spline weights: all positive, so four bilinear taps reproduce them exactly
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
   vec2 w2 = 1.0 - w0 - w1 - w3;
 
   vec2 s0 = w0 + w1;
@@ -138,6 +148,8 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform sampler2D uWaveTex;
+uniform sampler2D uWavePrevTex;
+uniform float uWaveMix;
 uniform sampler2D uOpaqueColor;
 uniform sampler2D uOpaqueDepth;
 uniform sampler2D uPlanarTex;
@@ -180,6 +192,11 @@ uniform float uEnvIntensity;
 uniform float uOculusRadius;
 uniform vec2 uOculusCenter;
 
+uniform sampler2D uShadowMap;
+uniform mat4 uShadowMatrix;
+uniform float uShadowTexel;
+uniform float uHasShadow;
+
 in vec3 vWorldPos;
 in vec4 vClipPos;
 in vec2 vWaveUv;
@@ -194,7 +211,8 @@ const vec3 LUMA_709 = vec3(0.2126, 0.7152, 0.0722);
 // Wave Field Bicubic / 4-Tap Reconstruction
 // ---------------------------------------------------------------------------
 vec4 sampleWaveBilinear(vec2 uv) {
-  return texture(uWaveTex, clamp(uv, 0.004, 0.996));
+  vec2 c = clamp(uv, 0.004, 0.996);
+  return mix(texture(uWavePrevTex, c), texture(uWaveTex, c), uWaveMix);
 }
 
 vec4 sampleWaveField(vec2 uv) {
@@ -208,9 +226,10 @@ vec4 sampleWaveField(vec2 uv) {
   vec2 f2 = f * f;
   vec2 f3 = f2 * f;
 
-  vec2 w0 = f2 - 0.5 * (f3 + f);
-  vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
-  vec2 w3 = 0.5 * (f3 - f2);
+  // Cubic B-spline weights: all positive, so four bilinear taps reproduce them exactly
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
   vec2 w2 = 1.0 - w0 - w1 - w3;
 
   vec2 s0 = w0 + w1;
@@ -390,6 +409,49 @@ float causticPattern(vec2 p, float t) {
   return pow(1.0 - clamp(net, 0.0, 1.0), 4.0);
 }
 
+#include <packing>
+
+// Key-light shadow falling on the water surface itself (bells, hammers, enemies, columns)
+float surfaceShadow(vec3 p, vec3 n) {
+  if (uHasShadow < 0.5) return 1.0;
+  vec4 sc = uShadowMatrix * vec4(p + n * 0.03, 1.0);
+  vec3 c = sc.xyz / sc.w;
+  if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
+  float lit = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float d = unpackRGBAToDepth(texture(uShadowMap, c.xy + vec2(float(x), float(y)) * uShadowTexel * 1.6));
+      lit += step(c.z - 0.0012, d);
+    }
+  }
+  return lit / 9.0;
+}
+
+// Two-octave cellular web (F2 - F1): bright cell walls, open centres
+float foamWeb(vec2 p) {
+  p += 0.35 * vec2(fbm2(p * 1.7), fbm2(p * 1.7 + 5.2));
+  float web = 0.0;
+  float amp = 0.62;
+  for (int o = 0; o < 2; o++) {
+    vec2 ip = floor(p);
+    vec2 ff = fract(p);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 g = vec2(float(x), float(y));
+        vec2 r = g + vec2(hash21(ip + g), hash21(ip + g + 17.3)) - ff;
+        float dd = dot(r, r);
+        if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) { d2 = dd; }
+      }
+    }
+    web += amp * (1.0 - smoothstep(0.02, 0.36, sqrt(d2) - sqrt(d1)));
+    p = p * 2.3 + 9.1;
+    amp = 0.38;
+  }
+  return web;
+}
+
 void main() {
   // Elliptical soft clip inside beveled masonry rim
   float rx = uBasinRadius;
@@ -423,7 +485,8 @@ void main() {
   vec3 N = normalize(vec3(combinedT.x, max(combinedT.z, 0.08), combinedT.y));
 
   float ndv = clamp(dot(N, V), 0.001, 1.0);
-  float ndl = clamp(dot(N, uKeyDir), 0.0, 1.0);
+  float shadow = surfaceShadow(vWorldPos, N);
+  float ndl = clamp(dot(N, uKeyDir), 0.0, 1.0) * mix(0.12, 1.0, shadow);
 
   // -------------------------------------------------------------------------
   // Kaplanyan-Hill Geometric Specular Anti-Aliasing (Guide §4.6)
@@ -472,7 +535,8 @@ void main() {
   float cR = causticPattern(cPos + vec2(0.022, 0.0), uTime);
   float cG = causticPattern(cPos, uTime);
   float cB = causticPattern(cPos - vec2(0.020, 0.010), uTime);
-  vec3 caustics = vec3(cR, cG, cB) * uKeyColor * uCausticStrength * oculusMask * depthFade;
+  // Light has crossed water by the time it reaches the floor, so red is already partly absorbed
+  vec3 caustics = vec3(cR, cG, cB) * uKeyColor * vec3(0.74, 0.94, 1.06) * uCausticStrength * 0.85 * oculusMask * depthFade * mix(0.15, 1.0, shadow);
   // Strictly clamp caustics below 0.24 linear so they never compete with constructive crests
   float cLuma = dot(caustics, LUMA_709);
   if (cLuma > 0.24) {
@@ -550,6 +614,8 @@ void main() {
     }
   }
 
+  keySpec *= shadow;
+
   // Combine refracted underwater slate + Fresnel HDR reflection + direct glints
   vec3 color = mix(refracted, envRefl * filmColor, clamp(fresnel * 0.94, 0.0, 0.92));
   color += keySpec + brazierSpec;
@@ -559,9 +625,9 @@ void main() {
   //  - Calm & medium ripples stay crystal-clear dark obsidian-slate
   //  - Constructive high-curvature antinode crests brighten crisply (> 1.35 HDR)
   // -------------------------------------------------------------------------
-  float crestAmp = smoothstep(0.46, 1.02, abs(h));
-  float crestKappa = smoothstep(0.48, 1.05, kappa);
-  float antinodeMask = clamp(crestKappa * 0.58 + crestAmp * crestKappa * 0.85, 0.0, 1.0);
+  float crestAmp = smoothstep(0.26, 0.72, h);
+  float crestKappa = smoothstep(0.12, 0.55, kappa);
+  float antinodeMask = clamp(crestAmp * (0.42 + 0.75 * crestKappa) + crestKappa * 0.16, 0.0, 1.0);
 
   // Subsurface edge translucency on lifted thin wave sheets
   float backScatter = pow(clamp(dot(V, -uKeyDir + N * 0.35), 0.0, 1.0), 3.0);
@@ -569,14 +635,21 @@ void main() {
   color += sssTint * (crestAmp * backScatter * 0.24 * uKeyIntensity * 0.35);
 
   // Crisp aerated crest highlight -> strictly narrow ribbons on breaking peaks feeding Bloom(1.30)
-  float foamNoise = fbm2(vWorldPos.xz * 4.8 + vec2(uTime * 0.18, -uTime * 0.14));
-  float crestFoam = smoothstep(0.56, 0.94, antinodeMask * (0.62 + 0.52 * foamNoise));
-  vec3 coolCrest = mix(vec3(0.58, 0.70, 0.78), vec3(1.48, 1.52, 1.58), smoothstep(0.55, 0.96, antinodeMask));
-  color = mix(color, coolCrest, crestFoam * 0.78);
+  float web = 0.0;
+  if (antinodeMask > 0.12) {
+    web = foamWeb(vWorldPos.xz * 3.4 + N.xz * 0.5 + vec2(uTime * 0.10, -uTime * 0.07));
+    // Coverage grows from loose threads to a torn sheet, but always keeps holes
+    float cover = smoothstep(0.12, 0.72, antinodeMask);
+    float crestFoam = smoothstep(1.02 - cover * 0.92, 1.16 - cover * 0.55, web + cover * 0.28) *
+                      smoothstep(0.02, 0.2, cover);
+    vec3 foamLit = mix(vec3(0.42, 0.52, 0.58), vec3(1.22, 1.26, 1.30), web) *
+                   (0.38 + 0.62 * ndl) * mix(vec3(1.0), uKeyColor, 0.35);
+    color = mix(color, foamLit, crestFoam * 0.88);
+  }
 
   // Peak hot core strictly on extreme constructive spikes (blooms cleanly!)
   float peakCore = smoothstep(0.84, 1.18, abs(h) + kappa * 0.52);
-  color += vec3(0.98, 1.00, 1.08) * peakCore * (0.68 + 0.35 * uOverdrive);
+  color += vec3(0.98, 1.00, 1.08) * peakCore * web * (0.55 + 0.35 * uOverdrive);
 
   // -------------------------------------------------------------------------
   // Convergence-Node Caustic Focus Glints (up to 4 active nodes)
@@ -585,10 +658,12 @@ void main() {
     vec4 node = uConvergenceNodes[i];
     if (node.z > 0.01) {
       float nd = length(vWorldPos.xz - node.xy);
-      float ring = exp(-pow((nd - 0.18) * 7.5, 2.0));
-      float core = exp(-nd * nd * 14.0);
-      vec3 nodeGlow = mix(vec3(0.75, 0.90, 0.98), vec3(1.52, 1.48, 1.38), core);
-      color += nodeGlow * (ring * 0.28 + core * 0.78) * node.z;
+      float grow = fract(uTime * 1.6 + float(i) * 0.37);
+      float target = exp(-pow((nd - 0.30) * 22.0, 2.0));
+      float closing = exp(-pow((nd - mix(0.95, 0.30, grow)) * 16.0, 2.0)) * grow;
+      float core = exp(-nd * nd * 190.0);
+      vec3 nodeGlow = vec3(1.55, 1.18, 0.62);
+      color += nodeGlow * (target * 0.55 + closing * 0.42 + core * 1.3) * node.z;
     }
   }
 
@@ -631,6 +706,7 @@ void main() {
 
 export function createWaterMaterial(
   waveTex: THREE.DataTexture,
+  wavePrevTex: THREE.DataTexture,
   opaqueColor: THREE.Texture,
   opaqueDepth: THREE.Texture,
   planarTex: THREE.Texture,
@@ -638,6 +714,12 @@ export function createWaterMaterial(
 ): THREE.ShaderMaterial {
   const uniforms: WaterUniforms = {
     uWaveTex: { value: waveTex },
+    uWavePrevTex: { value: wavePrevTex },
+    uWaveMix: { value: 1 },
+    uShadowMap: { value: null },
+    uShadowMatrix: { value: new THREE.Matrix4() },
+    uShadowTexel: { value: 1 / 2048 },
+    uHasShadow: { value: 0 },
     uOpaqueColor: { value: opaqueColor },
     uOpaqueDepth: { value: opaqueDepth },
     uPlanarTex: { value: planarTex },

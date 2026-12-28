@@ -179,7 +179,9 @@ export interface PostStack {
   readonly fallbackDepthTex: THREE.DataTexture;
   setAoDebug: (enabled: boolean) => void;
   setN8aoEnabled: (enabled: boolean) => void;
+  setAoFullRes: (full: boolean) => void;
   setGrayscaleAudit: (enabled: boolean) => void;
+  /** CSS pixels, not device pixels. */
   setSize: (width: number, height: number) => void;
   render: (dt: number) => void;
   dispose: () => void;
@@ -381,16 +383,19 @@ export function createPostStack(opts: PostStackOptions): PostStack {
         n8aoPass.enabled = enabled;
       }
     },
+    setAoFullRes(full: boolean): void {
+      if (n8aoPass.configuration.halfRes !== !full) n8aoPass.configuration.halfRes = !full;
+    },
     setGrayscaleAudit(enabled: boolean): void {
       grayscaleAudit.setEnabled(enabled);
     },
     setSize(width: number, height: number): void {
       const w = Math.max(2, Math.floor(width));
       const h = Math.max(2, Math.floor(height));
-      composer.setSize(w, h);
-      n8aoPass.setSize(w, h);
-      waterVfxPass.setSize(w, h);
-      opaqueCopyRT.setSize(w, h);
+      // EffectComposer takes CSS pixels: it resizes the renderer itself (applying the pixel ratio)
+      // and passes the resulting drawing-buffer size to every pass. Handing it device pixels
+      // applies the ratio twice and misaligns all screen-space refraction.
+      composer.setSize(w, h, false);
     },
     render(dt: number): void {
       composer.render(dt);

@@ -19,6 +19,7 @@ import {
   seededRandom,
   setShadowFlags,
 } from './helpers';
+import { createFlameMaterial, createFlameQuad } from './flames';
 
 /** Maps compass angle θ (0 = North -Z, +π/2 = East +X, π = South +Z) to XZ. */
 function compassXZ(radius: number, thetaRad: number): { x: number; z: number } {
@@ -90,20 +91,46 @@ function createFlutedShaftGeometry(
 }
 
 /**
- * Generates an organic sculpted flame teardrop for perimeter torch braziers.
+ * Weathered, darker flagstones for the outer courtyard. Keeps the floor quieter than the basin
+ * (figure-ground) and lays individual slabs out in rings so it no longer reads as a blank disc.
  */
-function createFlameGeometry(radius: number, height: number): THREE.BufferGeometry {
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(0.001, 0),
-    new THREE.Vector2(radius * 0.78, height * 0.14),
-    new THREE.Vector2(radius, height * 0.34),
-    new THREE.Vector2(radius * 0.76, height * 0.58),
-    new THREE.Vector2(radius * 0.34, height * 0.82),
-    new THREE.Vector2(0.001, height),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 12);
-  geo.computeVertexNormals();
-  return ensureUv1(geo);
+function createCourtyardMaterial(base: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalMaterial {
+  const mat = base.clone();
+  mat.name = 'antinode_courtyard_flagstone';
+  mat.color.setRGB(0.50, 0.485, 0.47);
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vSlabXZ;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSlabXZ = position.xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vSlabXZ;
+        float slabHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          float r = length(vSlabXZ);
+          float ring = floor(r / 1.15);
+          float slabs = floor((ring + 0.5) * 1.15 * 6.28318 / 1.9);
+          float a = (atan(vSlabXZ.y, vSlabXZ.x) / 6.28318 + 0.5) * slabs + mod(ring, 2.0) * 0.5;
+          float slab = mod(floor(a), slabs);
+          vec2 edge = vec2(abs(fract(r / 1.15) - 0.5) * 1.15, abs(fract(a) - 0.5) * 6.28318 * r / slabs);
+          vec2 halfSize = vec2(0.575, 3.14159 * r / slabs);
+          float gap = min(halfSize.x - edge.x, halfSize.y - edge.y);
+          float aa = max(length(fwidth(vSlabXZ)), 0.004);
+          float joint = 1.0 - smoothstep(0.012, 0.022 + aa * 1.5, gap);
+          joint *= min(1.0, 0.035 / aa); // fade out before it can alias
+          float tone = 0.80 + 0.36 * slabHash(vec2(ring, slab));
+          diffuseColor.rgb *= tone * mix(1.0, 0.42, joint);
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'antinode-courtyard';
+  return mat;
 }
 
 export function createObservatory(mats: PbrMaterialLibrary): ObservatoryRig {
@@ -232,7 +259,9 @@ export function createObservatory(mats: PbrMaterialLibrary): ObservatoryRig {
   // Outer dry Pantheon courtyard flagstone deck (crisp metric UVs extending past R = 24 m).
   const apronGeo = createBeveledRing(basinR + 0.55, 24.5, 0.44, 72, 0.028);
   scaleUv(apronGeo, 1.85, 1.85);
-  const apron = new THREE.Mesh(apronGeo, mats.travertineDry);
+  const courtyardMat = createCourtyardMaterial(mats.travertineDry);
+  ownedMaterials.add(courtyardMat);
+  const apron = new THREE.Mesh(apronGeo, courtyardMat);
   apron.position.y = deckY - 0.22; // top face at y = 0.12 m
   apron.receiveShadow = true;
   group.add(apron);
@@ -736,14 +765,9 @@ export function createObservatory(mats: PbrMaterialLibrary): ObservatoryRig {
   const tBowlGeo = createBeveledCylinder(0.36, 0.16, 0.28, 16, 0.014, 2);
   const tRimGeo = createBeveledRing(0.30, 0.39, 0.06, 20, 0.010);
   const tEmberGeo = createBeveledCylinder(0.26, 0.22, 0.10, 12, 0.024, 2);
-  const tFlameGeo = createFlameGeometry(0.16, 0.54);
+  const tFlameGeo = createFlameQuad(0.62, 1.05);
 
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.45, 0.62, 0.18),
-    transparent: true,
-    opacity: 0.92,
-    depthWrite: false,
-  });
+  const flameMat = createFlameMaterial();
   ownedMaterials.add(flameMat);
 
   for (let i = 0; i < torchAngles.length; i++) {
@@ -807,7 +831,8 @@ export function createObservatory(mats: PbrMaterialLibrary): ObservatoryRig {
       const isTwilight = mood === 'twilight';
       const isSquall = mood === 'squall';
       const baseIntensity = isTwilight ? 16.5 : isSquall ? 6.0 : 2.0;
-      const flameVis = isTwilight ? 1.0 : isSquall ? 0.65 : 0.35;
+      const flameVis = isTwilight ? 1.0 : isSquall ? 0.8 : 0.62;
+      flameMat.uniforms.uTime!.value = time;
 
       for (let i = 0; i < brazierFlames.length; i++) {
         const flame = brazierFlames[i];

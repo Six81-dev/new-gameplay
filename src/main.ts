@@ -12,6 +12,7 @@ import { InputManager } from './controls/inputManager';
 import { createSoundEngine } from './audio/soundEngine';
 import { ExplainerDirector } from './demo/explainerDirector';
 import { createRenderEngine } from './rendering/renderEngine';
+import { RenderInterpolator } from './rendering/renderInterpolator';
 import { getDailySeed, hashState, formatStateHash } from './sim/prng';
 import { loadLeaderboard, saveLeaderboardEntry } from './sim/scoring';
 import { createInitialSimState, startMode, stepSim } from './sim/stepSim';
@@ -112,17 +113,20 @@ async function bootstrap(): Promise<void> {
 
   const sound = createSoundEngine();
   const director = new ExplainerDirector();
+  const interpolator = new RenderInterpolator(WORLD_CONSTANTS.GRID_SIZE * WORLD_CONSTANTS.GRID_SIZE);
   let accumulator = 0;
   let currentProjected: ProjectedBasinMetrics = engine.getProjectedMetrics(state);
 
   const syncDemoMood = (): void => {
     engine.setMood(state.mood);
     engine.clearVfx();
+    interpolator.reset();
     accumulator = 0;
   };
 
   const exitDemoVisuals = (): void => {
     engine.clearVfx();
+    interpolator.reset();
     engine.setCameraOverride(null);
     hud.setDemoHidden(false);
     demoOverlay.update(null, engine.projectWorldToScreen, input.getDeviceKind());
@@ -136,6 +140,7 @@ async function bootstrap(): Promise<void> {
     }
     dailySeed = getDailySeed();
     startMode(state, state.mode, state.mode === 'endless' ? dailySeed : undefined);
+    interpolator.reset();
     engine.setMood(state.mood);
     lastSavedPhaseKey = '';
     input.resetLatches();
@@ -151,6 +156,7 @@ async function bootstrap(): Promise<void> {
     }
     dailySeed = getDailySeed();
     startMode(state, mode, mode === 'endless' ? dailySeed : undefined);
+    interpolator.reset();
     engine.setMood(state.mood);
     lastSavedPhaseKey = '';
     input.resetLatches();
@@ -172,6 +178,7 @@ async function bootstrap(): Promise<void> {
     director.stop(state);
     exitDemoVisuals();
     startMode(state, 'trials', dailySeed);
+    interpolator.reset();
     state.phase = 'title';
     state.mood = 'morning';
     engine.setMood('morning');
@@ -481,6 +488,7 @@ async function bootstrap(): Promise<void> {
                 cathedralRingTrigger: false,
               }
             : demoRes.input;
+          interpolator.capture(state);
           stepSim(state, stepInput, FIXED_DT);
           engine.processSimEvents(state);
           sound.processEvents(state.events, state);
@@ -496,6 +504,7 @@ async function bootstrap(): Promise<void> {
       let substeps = 0;
       while (accumulator >= FIXED_DT && substeps < 4) {
         const inputFrame = input.sampleFrame(FIXED_DT, state);
+        interpolator.capture(state);
         stepSim(state, inputFrame, FIXED_DT);
         engine.processSimEvents(state);
         sound.processEvents(state.events, state);
@@ -527,7 +536,10 @@ async function bootstrap(): Promise<void> {
     }
 
     // Render frame & refresh projected basin metrics + HUD / Demo Overlay
-    engine.renderFrame(state, demoRes !== null ? demoRes.simDt : frameDt, renderTime, simMs);
+    const visualDt = demoRes !== null ? demoRes.simDt : frameDt;
+    interpolator.render(state, accumulator / FIXED_DT, (waveMix) =>
+      engine.renderFrame(state, visualDt, renderTime, simMs, interpolator.prevWave, waveMix),
+    );
     currentProjected = engine.getProjectedMetrics(state);
 
     if (demoRes !== null) {

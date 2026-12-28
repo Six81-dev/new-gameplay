@@ -8,9 +8,9 @@
  */
 
 import type { CameraOverride, DemoCallout, DemoFrameView } from '../contracts';
-import { strikeBell, syncTriadMarkers } from '../sim/bells';
+import { syncTriadMarkers } from '../sim/bells';
 import { createEnemy } from '../sim/entities';
-import { clearWaveField } from '../sim/stepSim';
+import { clearWaveField, queueBellStrike } from '../sim/stepSim';
 import {
   WORLD_CONSTANTS,
   createEmptyInputFrame,
@@ -565,13 +565,13 @@ export class ExplainerDirector {
         const bV = state.bells[2];
 
         if (t >= 0.85 && bI && this.once('ch3_bell_i')) {
-          strikeBell(state, bI, 1.15, false);
+          queueBellStrike(state, bI.id, 1.15, false);
         }
         if (t >= 2.65 && bIV && this.once('ch3_bell_iv')) {
-          strikeBell(state, bIV, 1.25, false);
+          queueBellStrike(state, bIV.id, 1.25, false);
         }
         if (t >= 4.45 && bV && this.once('ch3_bell_v')) {
-          strikeBell(state, bV, 1.5, true);
+          queueBellStrike(state, bV.id, 1.5, true);
         }
 
         if (t >= 4.45 && t <= 5.65) {

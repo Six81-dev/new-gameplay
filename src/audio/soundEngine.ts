@@ -127,6 +127,11 @@ interface ContinuousRig {
   overdriveGain: GainNode;
 }
 
+/** Small random pitch ratio so repeated untuned hits never sound copy-pasted. */
+function varyPitch(amount: number): number {
+  return 1 + (Math.random() * 2 - 1) * amount;
+}
+
 export function createSoundEngine(): AudioBridge {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
@@ -139,6 +144,9 @@ export function createSoundEngine(): AudioBridge {
   let wetLP: BiquadFilterNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
   let continuous: ContinuousRig | null = null;
+  /** Continuous beds (hums, drag hiss) route through here so big hits can duck them. */
+  let bedDry: GainNode | null = null;
+  let bedWet: GainNode | null = null;
 
   let muted = false;
   let disposed = false;
@@ -217,7 +225,11 @@ export function createSoundEngine(): AudioBridge {
     compressor.connect(ctx.destination);
 
     noiseBuffer = createNoiseBuffer(ctx, 2.5);
-    continuous = buildContinuousRig(ctx, noiseBuffer, dryBus, wetSend);
+    bedDry = ctx.createGain();
+    bedWet = ctx.createGain();
+    bedDry.connect(dryBus);
+    bedWet.connect(wetSend);
+    continuous = buildContinuousRig(ctx, noiseBuffer, bedDry, bedWet);
 
     return ctx;
   }
@@ -315,6 +327,17 @@ export function createSoundEngine(): AudioBridge {
       overdriveOsc,
       overdriveGain,
     };
+  }
+
+  /** Sidechain-style duck: dip the beds fast, then let them swell back. */
+  function duckBeds(depth: number, holdS: number): void {
+    if (ctx === null || bedDry === null || bedWet === null) return;
+    const now = ctx.currentTime;
+    for (const bus of [bedDry, bedWet]) {
+      bus.gain.cancelScheduledValues(now);
+      bus.gain.setTargetAtTime(1 - depth, now, 0.008);
+      bus.gain.setTargetAtTime(1, now + holdS, 0.16);
+    }
   }
 
   function playSilentUnlockSample(audioCtx: AudioContext): void {
@@ -415,14 +438,15 @@ export function createSoundEngine(): AudioBridge {
   function playHammer(corner: HammerCorner, x: number, z: number): void {
     if (ctx === null || noiseBuffer === null || !isReady()) return;
     const now = ctx.currentTime;
+    const vary = varyPitch(0.05);
     const baseFreq = HAMMER_BASE_FREQ[corner];
     const spatial = createSpatialBus(ctx, x, z, 0.48);
 
     // 1. Sub hydraulic rim thump
     const bodyOsc = ctx.createOscillator();
     bodyOsc.type = 'sine';
-    bodyOsc.frequency.setValueAtTime(baseFreq * 1.15, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(44, now + 0.16);
+    bodyOsc.frequency.setValueAtTime((baseFreq * 1.15) * vary, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime((44) * vary, now + 0.16);
 
     const bodyGain = ctx.createGain();
     bodyGain.gain.setValueAtTime(0.0001, now);
@@ -440,8 +464,8 @@ export function createSoundEngine(): AudioBridge {
       if (p === undefined) continue;
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(baseFreq * p.ratio, now);
-      osc.frequency.exponentialRampToValueAtTime(baseFreq * p.ratio * 0.992, now + p.decay);
+      osc.frequency.setValueAtTime((baseFreq * p.ratio) * vary, now);
+      osc.frequency.exponentialRampToValueAtTime((baseFreq * p.ratio * 0.992) * vary, now + p.decay);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, now);
@@ -458,8 +482,8 @@ export function createSoundEngine(): AudioBridge {
     const clickTime = now + 0.026;
     const clickOsc = ctx.createOscillator();
     clickOsc.type = 'triangle';
-    clickOsc.frequency.setValueAtTime(1680, clickTime);
-    clickOsc.frequency.exponentialRampToValueAtTime(620, clickTime + 0.025);
+    clickOsc.frequency.setValueAtTime((1680) * vary, clickTime);
+    clickOsc.frequency.exponentialRampToValueAtTime((620) * vary, clickTime + 0.025);
 
     const clickGain = ctx.createGain();
     clickGain.gain.setValueAtTime(0.0001, clickTime);
@@ -476,8 +500,8 @@ export function createSoundEngine(): AudioBridge {
     splash.buffer = noiseBuffer;
     const splashFilter = ctx.createBiquadFilter();
     splashFilter.type = 'bandpass';
-    splashFilter.frequency.setValueAtTime(980, now);
-    splashFilter.frequency.exponentialRampToValueAtTime(410, now + 0.24);
+    splashFilter.frequency.setValueAtTime((980) * vary, now);
+    splashFilter.frequency.exponentialRampToValueAtTime((410) * vary, now + 0.24);
     splashFilter.Q.value = 1.1;
 
     const splashGain = ctx.createGain();
@@ -497,14 +521,15 @@ export function createSoundEngine(): AudioBridge {
   function playPlunge(x: number, z: number, strength: number, softAbort: boolean): void {
     if (ctx === null || noiseBuffer === null || !isReady()) return;
     const now = ctx.currentTime;
+    const vary = varyPitch(0.05);
     const s = softAbort ? 0.26 : clamp(strength, 0.25, 1.2);
     const spatial = createSpatialBus(ctx, x, z, softAbort ? 0.18 : 0.34);
 
     // Cavitation drop bloop
     const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(softAbort ? 185 : 132 + s * 22, now);
-    osc.frequency.exponentialRampToValueAtTime(softAbort ? 110 : 42, now + (softAbort ? 0.09 : 0.18));
+    osc.frequency.setValueAtTime((softAbort ? 185 : 132 + s * 22) * vary, now);
+    osc.frequency.exponentialRampToValueAtTime((softAbort ? 110 : 42) * vary, now + (softAbort ? 0.09 : 0.18));
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
@@ -521,8 +546,8 @@ export function createSoundEngine(): AudioBridge {
     splash.buffer = noiseBuffer;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(softAbort ? 1400 : 880, now);
-    filter.frequency.exponentialRampToValueAtTime(360, now + 0.22);
+    filter.frequency.setValueAtTime((softAbort ? 1400 : 880) * vary, now);
+    filter.frequency.exponentialRampToValueAtTime((360) * vary, now + 0.22);
     filter.Q.value = 1.5;
 
     const sg = ctx.createGain();
@@ -542,6 +567,7 @@ export function createSoundEngine(): AudioBridge {
   function playRogueSpike(x: number, z: number, strength: number, deadCenter: boolean): void {
     if (ctx === null || noiseBuffer === null || !isReady()) return;
     const now = ctx.currentTime;
+    const vary = varyPitch(0.05);
     const s = clamp(strength, 0.5, 1.45);
     const spatial = createSpatialBus(ctx, x, z, 0.58);
 
@@ -550,8 +576,8 @@ export function createSoundEngine(): AudioBridge {
     const endHz = deadCenter ? 42 : 44;
     const subOsc = ctx.createOscillator();
     subOsc.type = 'sine';
-    subOsc.frequency.setValueAtTime(startHz, now);
-    subOsc.frequency.exponentialRampToValueAtTime(endHz, now + 0.22);
+    subOsc.frequency.setValueAtTime((startHz) * vary, now);
+    subOsc.frequency.exponentialRampToValueAtTime((endHz) * vary, now + 0.22);
 
     const subGain = ctx.createGain();
     subGain.gain.setValueAtTime(0.0001, now);
@@ -568,9 +594,9 @@ export function createSoundEngine(): AudioBridge {
     roar.buffer = noiseBuffer;
     const roarFilter = ctx.createBiquadFilter();
     roarFilter.type = 'bandpass';
-    roarFilter.frequency.setValueAtTime(420, now);
-    roarFilter.frequency.exponentialRampToValueAtTime(1480, now + 0.075);
-    roarFilter.frequency.exponentialRampToValueAtTime(520, now + 0.56);
+    roarFilter.frequency.setValueAtTime((420) * vary, now);
+    roarFilter.frequency.exponentialRampToValueAtTime((1480) * vary, now + 0.075);
+    roarFilter.frequency.exponentialRampToValueAtTime((520) * vary, now + 0.56);
     roarFilter.Q.value = 0.95;
 
     const roarGain = ctx.createGain();
@@ -932,13 +958,14 @@ export function createSoundEngine(): AudioBridge {
   function playIronClink(x: number, z: number, speedNorm: number): void {
     if (ctx === null || !isReady()) return;
     const now = ctx.currentTime;
+    const vary = varyPitch(0.05);
     const spatial = createSpatialBus(ctx, x, z, 0.28);
     const base = 1850 + speedNorm * 620 + ((Math.round(now * 1000) % 7) * 95);
 
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.92, now + 0.055);
+    osc.frequency.setValueAtTime((base) * vary, now);
+    osc.frequency.exponentialRampToValueAtTime((base * 0.92) * vary, now + 0.055);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, now);
@@ -1032,12 +1059,13 @@ export function createSoundEngine(): AudioBridge {
   function playEnemyStagger(x: number, z: number, strength: number): void {
     if (ctx === null || !isReady()) return;
     const now = ctx.currentTime;
+    const vary = varyPitch(0.05);
     const spatial = createSpatialBus(ctx, x, z, 0.35);
 
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(162, now);
-    osc.frequency.exponentialRampToValueAtTime(64, now + 0.14);
+    osc.frequency.setValueAtTime((162) * vary, now);
+    osc.frequency.exponentialRampToValueAtTime((64) * vary, now + 0.14);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, now);
@@ -1163,6 +1191,10 @@ export function createSoundEngine(): AudioBridge {
         const angVel = bellObj?.angVel ?? 0;
         playBellStrike(bh.degree, bh.freqHz, bh.x, bh.z, bh.intensity, angVel, bh.viaBola);
       }
+
+      if (events.triadCompleted) duckBeds(0.8, 0.5);
+      else if (events.spikes.length > 0 || events.brazierHit) duckBeds(0.65, 0.22);
+      else if (events.bellHits.length > 0 || events.vacuumFired !== null) duckBeds(0.5, 0.18);
 
       if (events.triadCompleted) {
         playTriadBloom();
