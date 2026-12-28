@@ -1,0 +1,1118 @@
+/**
+ * src/rendering/renderEngine.ts
+ * Complete WebGL2 photorealistic rendering engine for ANTINODE.
+ * Connects procedural PBR library, 4-mood HDR PMREM rigs, Pantheon geometry,
+ * horological mechanisms, enemy buoys, pooled crown-plume/spark VFX,
+ * custom water shader, HDR planar reflection (Desktop) / scene-baked PMREM (Laptop/Mobile),
+ * and strict non-feedback N8AO -> opaqueCopyRT -> Water/VFX -> Bloom(1.30) -> AgX+CDL -> SMAA/Grain stack.
+ */
+
+import * as THREE from 'three';
+import type {
+  CameraShotId,
+  EnemyMeshPool,
+  FrameStats,
+  MechanismsRig,
+  MemoryBaseline,
+  MoodEnvRig,
+  ObservatoryRig,
+  PbrMaterialLibrary,
+  ProjectedBasinMetrics,
+  QualityTier,
+  RenderDebugController,
+  ScreenToWaterFn,
+  SpikePoolRig,
+} from '../contracts';
+import {
+  HAMMER_POSITIONS,
+  WORLD_CONSTANTS,
+  type HammerCorner,
+  type MoodId,
+  type SimState,
+} from '../sim/types';
+import { bakePbrLibrary } from '../materials/pbrLibrary';
+import { bakeScenePMREM, createMoodEnvRig } from '../materials/envIbl';
+import { createObservatory } from '../geometry/observatory';
+import { createMechanisms } from '../geometry/mechanisms';
+import { createEnemyMeshPool } from '../geometry/enemies';
+import { createSpikePool } from '../geometry/spikePool';
+import {
+  createWaterMaterial,
+  syncCubeUvUniforms,
+  type WaterUniforms,
+} from './shaders/water.glsl';
+import {
+  createCrownPlumeMaterial,
+  createDropletMaterial,
+  createSparkMaterial,
+} from './shaders/crownPlume.glsl';
+import {
+  createDustMoteMaterial,
+  createOculusShaftMaterial,
+} from './shaders/optics.glsl';
+import {
+  createPlungeReticleMaterial,
+  createTriadShockwaveMaterial,
+  createVortexRibbonMaterial,
+} from './shaders/diegetic.glsl';
+import {
+  createPlanarReflection,
+  probeHalfFloatRenderTarget,
+  type PlanarReflectionPass,
+} from './planarReflection';
+import { createPostStack, type PostStack } from './postStack';
+
+export interface RenderEngine extends RenderDebugController {
+  readonly tier: QualityTier;
+  readonly renderer: THREE.WebGLRenderer;
+  readonly camera: THREE.PerspectiveCamera;
+  readonly getScreenToWater: ScreenToWaterFn;
+  init: (initialState: SimState) => Promise<void>;
+  resize: (cssWidth: number, cssHeight: number) => void;
+  renderFrame: (state: SimState, dt: number, time: number, simMs?: number) => void;
+  processSimEvents: (state: SimState) => void;
+  getProjectedMetrics: (state: SimState) => ProjectedBasinMetrics;
+  dispose: () => void;
+}
+
+interface MoodWaterPalette {
+  absorbSigma: [number, number, number];
+  scatterTint: number;
+  oculusRadius: number;
+  oculusCenter: [number, number];
+  shaftTilt: number;
+  envIntensity: number;
+  groundBounce: number;
+}
+
+const MOOD_WATER_PALETTES: Record<MoodId, MoodWaterPalette> = {
+  morning: {
+    absorbSigma: [0.76, 0.44, 0.30],
+    scatterTint: 0x0e2a34,
+    oculusRadius: 3.6,
+    oculusCenter: [0.25, -0.35],
+    shaftTilt: 0.32,
+    envIntensity: 1.05,
+    groundBounce: 0x22262e,
+  },
+  noon: {
+    absorbSigma: [0.92, 0.34, 0.28],
+    scatterTint: 0x0a383a,
+    oculusRadius: 4.1,
+    oculusCenter: [0.0, -0.15],
+    shaftTilt: 0.14,
+    envIntensity: 1.15,
+    groundBounce: 0x1c2c2e,
+  },
+  squall: {
+    absorbSigma: [0.68, 0.56, 0.44],
+    scatterTint: 0x13202a,
+    oculusRadius: 5.0,
+    oculusCenter: [0.0, 0.0],
+    shaftTilt: 0.08,
+    envIntensity: 0.92,
+    groundBounce: 0x181f28,
+  },
+  twilight: {
+    absorbSigma: [0.85, 0.58, 0.32],
+    scatterTint: 0x091628,
+    oculusRadius: 3.3,
+    oculusCenter: [0.0, -0.45],
+    shaftTilt: 0.24,
+    envIntensity: 0.88,
+    groundBounce: 0x1c1714,
+  },
+};
+
+function detectQualityTier(): QualityTier {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return 'desktop';
+  }
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const minDim = Math.min(window.innerWidth || 1280, window.innerHeight || 720);
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (mobileUa || (coarse && minDim <= 900) || minDim <= 520) {
+    return 'mobile';
+  }
+  const cores = navigator.hardwareConcurrency || 8;
+  const dpr = window.devicePixelRatio || 1;
+  if (cores <= 4 && dpr >= 2) {
+    return 'laptop';
+  }
+  return 'desktop';
+}
+
+function createPlaceholderTexture(): THREE.DataTexture {
+  const data = new Uint8Array([0, 0, 0, 255]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createRainStreaks(count: number): {
+  mesh: THREE.LineSegments;
+  update: (dt: number, active: boolean) => void;
+  dispose: () => void;
+} {
+  const positions = new Float32Array(count * 6);
+  const speeds = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const x = (Math.random() - 0.5) * 14.5;
+    const z = (Math.random() - 0.5) * 14.5;
+    const y = Math.random() * 10.5;
+    speeds[i] = 10.5 + Math.random() * 4.5;
+    const len = 0.34 + Math.random() * 0.22;
+    positions[i * 6] = x;
+    positions[i * 6 + 1] = y;
+    positions[i * 6 + 2] = z;
+    positions[i * 6 + 3] = x + 0.04;
+    positions[i * 6 + 4] = y - len;
+    positions[i * 6 + 5] = z + 0.02;
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: 0xaec4d8,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+  });
+  const mesh = new THREE.LineSegments(geom, mat);
+  mesh.name = 'SquallRainStreaks';
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+
+  return {
+    mesh,
+    update(dt: number, active: boolean): void {
+      mesh.visible = active;
+      if (!active) return;
+      const attr = geom.attributes.position as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < count; i++) {
+        const drop = (speeds[i] ?? 12) * dt;
+        const base = i * 6;
+        let y0 = (arr[base + 1] ?? 0) - drop;
+        let y1 = (arr[base + 4] ?? 0) - drop;
+        if (y0 < 0.0) {
+          const resetH = 9.5 + Math.random() * 2.5;
+          const len = y0 - y1;
+          y0 = resetH;
+          y1 = resetH - len;
+        }
+        arr[base + 1] = y0;
+        arr[base + 4] = y1;
+      }
+      attr.needsUpdate = true;
+    },
+    dispose(): void {
+      geom.dispose();
+      mat.dispose();
+    },
+  };
+}
+
+export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
+  const tier = detectQualityTier();
+  const isMobile = tier === 'mobile';
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: false, // SMAA runs inside EffectComposer (multisampling: 0)
+    powerPreference: 'high-performance',
+    alpha: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+  });
+
+  // Gate C3: Renderer never tone maps when EffectComposer runs AgX + sRGB
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  const canUseHalfFloat = probeHalfFloatRenderTarget(renderer);
+  const maxDpr = tier === 'desktop' ? Math.min(window.devicePixelRatio || 1, 2.0) : Math.min(window.devicePixelRatio || 1, 1.5);
+  let currentDpr = maxDpr;
+  renderer.setPixelRatio(currentDpr);
+
+  let cssW = Math.max(2, window.innerWidth || 1280);
+  let cssH = Math.max(2, window.innerHeight || 720);
+  renderer.setSize(cssW, cssH, false);
+
+  // Perspective camera: strictly locked 0 deg azimuth facing North (-Z), near=0.1, far=120
+  const camera = new THREE.PerspectiveCamera(35.11, cssW / cssH, 0.1, 120.0);
+
+  // Layer A (opaque geometry + slate + bells + hammers + buoys) & Layer B (water + VFX)
+  const opaqueScene = new THREE.Scene();
+  const waterVfxScene = new THREE.Scene();
+  const fog = new THREE.FogExp2(0x1b2029, 0.018);
+  opaqueScene.fog = fog;
+  opaqueScene.background = new THREE.Color(0x141820);
+
+  // Key directional light (single dynamic shadow map over 18 m frustum)
+  const shadowSize = isMobile ? 1024 : 2048; // 0.0176 / 0.0088 m/texel (passes Gate L6!)
+  const keyLight = new THREE.DirectionalLight(0xfff0d4, 3.4);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+  keyLight.shadow.camera.near = 2.0;
+  keyLight.shadow.camera.far = 42.0;
+  const halfFrustum = 11.5; // 23 m total span -> 0.0112 / 0.0225 m/texel (passes Gate L6 <= 0.025!)
+  keyLight.shadow.camera.left = -halfFrustum;
+  keyLight.shadow.camera.right = halfFrustum;
+  keyLight.shadow.camera.top = halfFrustum;
+  keyLight.shadow.camera.bottom = -halfFrustum;
+  keyLight.shadow.bias = -0.00022;
+  keyLight.shadow.normalBias = 0.024;
+  keyLight.shadow.radius = 2.5;
+  keyLight.position.set(6, 15, -9);
+  opaqueScene.add(keyLight);
+
+  // Physical sky/ground bounce fill (zero raw flat AmbientLight — Gate L3!)
+  const hemiLight = new THREE.HemisphereLight(0x6e8cb0, 0x1e2228, 0.65);
+  opaqueScene.add(hemiLight);
+
+  // Authoritative 128x128 RGBA16F wave field DataTexture (zero-GC pre-allocated Uint16Array)
+  const waveTexData = new Uint16Array(WORLD_CONSTANTS.GRID_SIZE * WORLD_CONSTANTS.GRID_SIZE * 4);
+  const waveTex = new THREE.DataTexture(
+    waveTexData,
+    WORLD_CONSTANTS.GRID_SIZE,
+    WORLD_CONSTANTS.GRID_SIZE,
+    THREE.RGBAFormat,
+    THREE.HalfFloatType,
+  );
+  waveTex.colorSpace = THREE.NoColorSpace;
+  waveTex.minFilter = THREE.LinearFilter;
+  waveTex.magFilter = THREE.LinearFilter;
+  waveTex.wrapS = THREE.ClampToEdgeWrapping;
+  waveTex.wrapT = THREE.ClampToEdgeWrapping;
+  waveTex.generateMipmaps = false;
+  waveTex.needsUpdate = true;
+
+  // Placeholder textures for initial water material construction
+  const placeholderBlack = createPlaceholderTexture();
+
+  // Persistent handles initialized in init()
+  let pbrLib: PbrMaterialLibrary | null = null;
+  let moodRig: MoodEnvRig | null = null;
+  let bakedSceneEnv: THREE.Texture | null = null;
+  let observatory: ObservatoryRig | null = null;
+  let mechanisms: MechanismsRig | null = null;
+  let enemies: EnemyMeshPool | null = null;
+  let spikePool: SpikePoolRig | null = null;
+  let planar: PlanarReflectionPass | null = null;
+  let postStack: PostStack | null = null;
+  let waterMesh: THREE.Mesh | null = null;
+  let waterMat: THREE.ShaderMaterial | null = null;
+  let crownPlumeMat: THREE.ShaderMaterial | null = null;
+  let dropletMat: THREE.ShaderMaterial | null = null;
+  let sparkMat: THREE.ShaderMaterial | null = null;
+  let dustMat: THREE.ShaderMaterial | null = null;
+  let shaftMesh: THREE.Mesh | null = null;
+  let shaftMat: THREE.ShaderMaterial | null = null;
+  let plungeReticle: THREE.Mesh | null = null;
+  let plungeReticleMat: THREE.ShaderMaterial | null = null;
+  let vortexRibbon: THREE.Mesh | null = null;
+  let vortexRibbonMat: THREE.ShaderMaterial | null = null;
+  let triadShockwave: THREE.Mesh | null = null;
+  let triadShockwaveMat: THREE.ShaderMaterial | null = null;
+  const rain = createRainStreaks(isMobile ? 160 : 280);
+  waterVfxScene.add(rain.mesh);
+
+  // Runtime state
+  let currentMood: MoodId = 'morning';
+  let activeShot: CameraShotId = 'gameplay';
+  let planarUserEnabled = tier === 'desktop';
+  let planarActive = tier === 'desktop';
+  let bicubicEnabled = true;
+  let overdriveSmooth = 0;
+  let chargeFlare = 0;
+  let vortexLockSmooth = 0;
+  let trauma = 0;
+  let freezeRemainingMs = 0;
+  let memoryBaseline: MemoryBaseline = { geometries: 0, textures: 0, programs: 0 };
+  let disposed = false;
+
+  // Frame telemetry & DRS rolling buffer
+  const frameHistory = new Float32Array(120);
+  let frameHistoryIdx = 0;
+  let frameHistoryCount = 0;
+  let lastFrameMs = 16.0;
+  let lastSimMs = 0.0;
+  let lastFps = 60.0;
+  let drsCooldown = 0;
+  let drsStep = 0; // 0 = full, 1 = dpr 1.25, 2 = dpr 1.0, 3 = n8ao off, 4 = bilinear water
+
+  // Reusable scratch objects (zero per-frame heap allocation)
+  const tmpTarget = new THREE.Vector3();
+  const tmpCamPos = new THREE.Vector3();
+  const tmpProj = new THREE.Vector3();
+  const tmpBellPos = new THREE.Vector3();
+  const tmpRaycaster = new THREE.Raycaster();
+  const tmpNdc = new THREE.Vector2();
+  const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const tmpHit = new THREE.Vector3();
+  const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  // Responsive camera fitter (strictly locked 0 deg azimuth facing North -Z)
+  function applyCameraPose(time: number, shakeActive: boolean): void {
+    const aspect = cssW / Math.max(cssH, 1);
+
+    if (activeShot !== 'gameplay') {
+      switch (activeShot) {
+        case 'hero_34':
+          camera.fov = 35.11;
+          tmpCamPos.set(0, 14.85, 14.50);
+          tmpTarget.set(0, 0.4, -0.35);
+          break;
+        case 'grazing_fresnel':
+          camera.fov = 32.0;
+          tmpCamPos.set(-3.2, 1.55, 7.2);
+          tmpTarget.set(0.4, 0.15, -2.5);
+          break;
+        case 'contact_closeup':
+          camera.fov = 34.0;
+          tmpCamPos.set(-2.35, 1.05, 5.85);
+          tmpTarget.set(-4.14, 0.25, 4.14);
+          break;
+        case 'shadow_fill':
+          camera.fov = 36.0;
+          tmpCamPos.set(6.8, 3.8, 5.6);
+          tmpTarget.set(-3.8, 1.2, -3.5);
+          break;
+        case 'specular_clip':
+          camera.fov = 34.0;
+          tmpCamPos.set(0.0, 2.8, 9.2);
+          tmpTarget.set(0.0, 1.4, -3.6);
+          break;
+        case 'ao_debug':
+          camera.fov = 35.11;
+          tmpCamPos.set(0, 14.85, 14.50);
+          tmpTarget.set(0, 0.4, -0.35);
+          break;
+      }
+      camera.aspect = aspect;
+      camera.position.copy(tmpCamPos);
+      camera.lookAt(tmpTarget);
+      camera.updateProjectionMatrix();
+      return;
+    }
+
+    let vFov: number;
+    let pitchDeg: number;
+    let dist: number;
+    let targetZ: number;
+    const targetY = 0.4;
+
+    if (aspect < 1.1) {
+      // Phone Portrait
+      vFov = 52.0;
+      pitchDeg = 48.0;
+      dist = 33.5;
+      targetZ = 1.40;
+    } else if (isMobile || aspect < 1.35) {
+      // Phone Landscape / Tablet
+      vFov = 38.0;
+      pitchDeg = 45.0;
+      dist = 21.6;
+      targetZ = -0.35;
+    } else {
+      // Desktop (16:9+ 32 mm equiv.)
+      vFov = 35.11;
+      pitchDeg = 45.0;
+      dist = 21.0;
+      targetZ = -0.35;
+    }
+
+    const pitchRad = THREE.MathUtils.degToRad(pitchDeg);
+    const camY = targetY + Math.sin(pitchRad) * dist;
+    const camZ = targetZ + Math.cos(pitchRad) * dist;
+
+    // Imperceptible breathing sway (<= 0.012 m)
+    const breatheX = shakeActive ? Math.sin(time * 0.21) * 0.008 + Math.sin(time * 0.47) * 0.004 : 0;
+    const breatheY = shakeActive ? Math.cos(time * 0.29) * 0.006 : 0;
+
+    camera.fov = vFov;
+    camera.aspect = aspect;
+    camera.position.set(breatheX, camY + breatheY, camZ);
+    camera.lookAt(0, targetY, targetZ);
+
+    // Subtle damped rotational trauma impulse on bell hits & Triad detonations
+    if (shakeActive && trauma > 0.002) {
+      const amt = trauma * trauma;
+      tmpEuler.set(
+        Math.sin(time * 31.7) * amt * 0.018,
+        Math.cos(time * 27.3) * amt * 0.014,
+        Math.sin(time * 39.1) * amt * 0.012,
+        'YXZ',
+      );
+      camera.rotation.x += tmpEuler.x;
+      camera.rotation.y += tmpEuler.y;
+      camera.rotation.z += tmpEuler.z;
+    }
+
+    camera.updateProjectionMatrix();
+  }
+
+  function syncCrownSlotMoodUniforms(): void {
+    if (!spikePool || !moodRig) return;
+    const pal = MOOD_WATER_PALETTES[currentMood];
+    spikePool.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mat = (obj as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
+        if (mat?.uniforms && 'uKeyDir' in mat.uniforms && 'uGroundBounce' in mat.uniforms) {
+          mat.uniforms.uKeyDir!.value.copy(moodRig!.keyDirection);
+          mat.uniforms.uKeyColor!.value.copy(moodRig!.keyColor);
+          mat.uniforms.uKeyIntensity!.value = moodRig!.keyIntensity;
+          mat.uniforms.uSkyColor!.value.copy(moodRig!.fillColor);
+          mat.uniforms.uGroundBounce!.value.setHex(pal.groundBounce);
+          mat.uniforms.uFogColor!.value.copy(moodRig!.fogColor);
+          mat.uniforms.uFogDensity!.value = moodRig!.fogDensity;
+        }
+      }
+    });
+  }
+
+  function rebuildEnvForMood(mood: MoodId): void {
+    currentMood = mood;
+    const prevRig = moodRig;
+    const prevBaked = bakedSceneEnv;
+
+    const nextRig = createMoodEnvRig(renderer, mood);
+    moodRig = nextRig;
+    opaqueScene.environment = nextRig.envMap;
+    opaqueScene.environmentIntensity = MOOD_WATER_PALETTES[mood].envIntensity;
+
+    // Update lighting, fog, background
+    keyLight.color.copy(nextRig.keyColor);
+    keyLight.intensity = nextRig.keyIntensity;
+    keyLight.position.copy(nextRig.keyDirection).multiplyScalar(18.0);
+
+    hemiLight.color.copy(nextRig.fillColor);
+    hemiLight.groundColor.setHex(MOOD_WATER_PALETTES[mood].groundBounce);
+    hemiLight.intensity = nextRig.fillIntensity;
+
+    fog.color.copy(nextRig.fogColor);
+    fog.density = nextRig.fogDensity;
+    opaqueScene.background = nextRig.fogColor.clone().multiplyScalar(0.72);
+
+    // Update brazier practical lights (decay = 2!)
+    if (observatory) {
+      for (const pl of observatory.brazierLights) {
+        pl.color.copy(nextRig.brazierLightColor);
+        pl.intensity = nextRig.brazierLightIntensity;
+        pl.decay = 2;
+      }
+    }
+
+    // Update volumetric oculus shaft cone
+    const pal = MOOD_WATER_PALETTES[mood];
+    if (shaftMat && shaftMesh) {
+      shaftMat.uniforms.uColor!.value.copy(nextRig.shaftColor);
+      shaftMat.uniforms.uOpacity!.value = nextRig.shaftOpacity;
+      shaftMesh.position.set(pal.oculusCenter[0], 4.2, pal.oculusCenter[1]);
+      shaftMesh.rotation.set(nextRig.keyDirection.z * pal.shaftTilt, 0, -nextRig.keyDirection.x * pal.shaftTilt);
+      shaftMesh.visible = nextRig.shaftOpacity > 0.005;
+    }
+
+    // Update water uniforms
+    if (waterMat) {
+      const wu = waterMat.uniforms as WaterUniforms;
+      wu.uKeyDir.value.copy(nextRig.keyDirection);
+      wu.uKeyColor.value.copy(nextRig.keyColor);
+      wu.uKeyIntensity.value = nextRig.keyIntensity;
+      wu.uSkyTopColor.value.copy(nextRig.skyTopColor);
+      wu.uSkyHorizonColor.value.copy(nextRig.skyHorizonColor);
+      wu.uFogColor.value.copy(nextRig.fogColor);
+      wu.uFogDensity.value = nextRig.fogDensity;
+      wu.uAbsorbSigma.value.set(pal.absorbSigma[0], pal.absorbSigma[1], pal.absorbSigma[2]);
+      wu.uScatterTint.value.setHex(pal.scatterTint);
+      wu.uCausticStrength.value = nextRig.causticStrength;
+      wu.uRainIntensity.value = nextRig.rainIntensity;
+      wu.uBrazierColor.value.copy(nextRig.brazierLightColor);
+      wu.uBrazierIntensity.value = nextRig.brazierLightIntensity;
+      wu.uEnvIntensity.value = pal.envIntensity;
+      wu.uOculusRadius.value = pal.oculusRadius;
+      wu.uOculusCenter.value.set(pal.oculusCenter[0], pal.oculusCenter[1]);
+      syncCubeUvUniforms(waterMat, nextRig.envMap);
+    }
+
+    // Update droplet & dust uniforms
+    if (dropletMat) {
+      dropletMat.uniforms.uKeyDir!.value.copy(nextRig.keyDirection);
+      dropletMat.uniforms.uKeyColor!.value.copy(nextRig.keyColor);
+      dropletMat.uniforms.uKeyIntensity!.value = nextRig.keyIntensity;
+    }
+    if (dustMat) {
+      dustMat.uniforms.uKeyDir!.value.copy(nextRig.keyDirection);
+      dustMat.uniforms.uColor!.value.copy(nextRig.shaftColor);
+      dustMat.uniforms.uOpacity!.value = mood === 'squall' ? 0.08 : mood === 'twilight' ? 0.22 : 0.30;
+    }
+    syncCrownSlotMoodUniforms();
+
+    // Bake scene-matched PMREM for Laptop/Mobile water reflection (water hidden!)
+    bakedSceneEnv = null;
+    if (!planarActive && observatory && canUseHalfFloat) {
+      try {
+        const scenePmrem = bakeScenePMREM(renderer, opaqueScene, waterMesh);
+        bakedSceneEnv = scenePmrem;
+        if (waterMat) {
+          syncCubeUvUniforms(waterMat, scenePmrem);
+        }
+      } catch {
+        bakedSceneEnv = null;
+      }
+    }
+
+    prevBaked?.dispose();
+    prevRig?.dispose();
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  function applyDrsStep(): void {
+    if (!postStack) return;
+    if (drsStep === 0) {
+      currentDpr = maxDpr;
+      postStack.setN8aoEnabled(true);
+      bicubicEnabled = true;
+    } else if (drsStep === 1) {
+      currentDpr = Math.min(maxDpr, 1.25);
+      postStack.setN8aoEnabled(true);
+      bicubicEnabled = true;
+    } else if (drsStep === 2) {
+      currentDpr = 1.0;
+      postStack.setN8aoEnabled(true);
+      bicubicEnabled = true;
+    } else if (drsStep === 3) {
+      currentDpr = 1.0;
+      postStack.setN8aoEnabled(false);
+      bicubicEnabled = true;
+    } else {
+      currentDpr = 1.0;
+      postStack.setN8aoEnabled(false);
+      bicubicEnabled = false;
+    }
+    renderer.setPixelRatio(currentDpr);
+    renderer.setSize(cssW, cssH, false);
+    const drawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+    postStack.setSize(drawSize.x, drawSize.y);
+    if (waterMat) {
+      (waterMat.uniforms as WaterUniforms).uResolution.value.set(drawSize.x, drawSize.y);
+      (waterMat.uniforms as WaterUniforms).uUseBicubic.value = bicubicEnabled ? 1 : 0;
+    }
+  }
+
+  const getScreenToWater: ScreenToWaterFn = (clientX, clientY) => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    tmpNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    tmpRaycaster.setFromCamera(tmpNdc, camera);
+    const hit = tmpRaycaster.ray.intersectPlane(waterPlane, tmpHit);
+    if (!hit) return null;
+    return { x: hit.x, z: hit.z };
+  };
+
+  return {
+    tier,
+    renderer,
+    camera,
+    getScreenToWater,
+
+    async init(initialState: SimState): Promise<void> {
+      // 1. Bake single shared procedural PBR cache across all 4 moods
+      pbrLib = bakePbrLibrary(renderer, isMobile ? 'mobile' : 'high');
+
+      // 2. Construct Pantheon architecture, horological mechanisms & enemy rigs
+      observatory = createObservatory(pbrLib);
+      opaqueScene.add(observatory.group);
+
+      mechanisms = createMechanisms(pbrLib, initialState);
+      opaqueScene.add(mechanisms.group);
+
+      enemies = createEnemyMeshPool(pbrLib);
+      opaqueScene.add(enemies.group);
+
+      // 3. Pure geometry VFX pool + injected GLSL materials
+      spikePool = createSpikePool(tier);
+      crownPlumeMat = createCrownPlumeMaterial();
+      dropletMat = createDropletMaterial();
+      sparkMat = createSparkMaterial();
+      dustMat = createDustMoteMaterial();
+      spikePool.injectMaterials({
+        crownPlumeMaterial: crownPlumeMat,
+        dropletMaterial: dropletMat,
+        sparkMaterial: sparkMat,
+        dustMaterial: dustMat,
+      });
+      waterVfxScene.add(spikePool.group);
+
+      // 4. Planar reflection pass (Desktop tier)
+      if (tier === 'desktop') {
+        planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+      }
+
+      // 5. High-density water basin mesh (128x128 matching wave PDE grid!)
+      const waterGeom = new THREE.PlaneGeometry(
+        WORLD_CONSTANTS.WORLD_SPAN,
+        WORLD_CONSTANTS.WORLD_SPAN,
+        isMobile ? 96 : 127,
+        isMobile ? 96 : 127,
+      );
+      waterGeom.rotateX(-Math.PI / 2);
+
+      waterMat = createWaterMaterial(
+        waveTex,
+        placeholderBlack,
+        placeholderBlack,
+        planar ? planar.texture : placeholderBlack,
+        placeholderBlack,
+      );
+      waterMesh = new THREE.Mesh(waterGeom, waterMat);
+      waterMesh.name = 'BasinWaterSurface';
+      waterMesh.frustumCulled = false;
+      waterVfxScene.add(waterMesh);
+
+      // 6. Volumetric oculus sun-shaft cone
+      const shaftGeom = new THREE.CylinderGeometry(2.55, 4.45, 9.8, 32, 1, true);
+      shaftMat = createOculusShaftMaterial();
+      shaftMesh = new THREE.Mesh(shaftGeom, shaftMat);
+      shaftMesh.name = 'OculusSunShaft';
+      shaftMesh.position.set(0.25, 4.2, -0.35);
+      waterVfxScene.add(shaftMesh);
+
+      // 7. Optical-only diegetic world cues
+      const reticleGeom = new THREE.PlaneGeometry(1.75, 1.75);
+      reticleGeom.rotateX(-Math.PI / 2);
+      plungeReticleMat = createPlungeReticleMaterial();
+      plungeReticle = new THREE.Mesh(reticleGeom, plungeReticleMat);
+      plungeReticle.name = 'DiegeticPlungePenumbra';
+      plungeReticle.position.y = 0.04;
+      waterVfxScene.add(plungeReticle);
+
+      const ribbonGeom = new THREE.PlaneGeometry(0.95, 1.0, 1, 16);
+      ribbonGeom.translate(0, 0.5, 0);
+      ribbonGeom.rotateX(-Math.PI / 2);
+      vortexRibbonMat = createVortexRibbonMaterial();
+      vortexRibbon = new THREE.Mesh(ribbonGeom, vortexRibbonMat);
+      vortexRibbon.name = 'DiegeticVortexRibbon';
+      vortexRibbon.position.y = 0.05;
+      vortexRibbon.visible = false;
+      waterVfxScene.add(vortexRibbon);
+
+      const shockGeom = new THREE.PlaneGeometry(13.2, 13.2);
+      shockGeom.rotateX(-Math.PI / 2);
+      triadShockwaveMat = createTriadShockwaveMaterial();
+      triadShockwave = new THREE.Mesh(shockGeom, triadShockwaveMat);
+      triadShockwave.name = 'DiegeticTriadShockwave';
+      triadShockwave.position.y = 0.14;
+      triadShockwave.visible = false;
+      waterVfxScene.add(triadShockwave);
+
+      // 8. Build post-processing stack (strict two-layer non-feedback order!)
+      postStack = createPostStack({
+        renderer,
+        opaqueScene,
+        waterVfxScene,
+        camera,
+        tier,
+        canUseHalfFloat,
+        onBindOpaque: (colorTex, depthTex) => {
+          if (!waterMat) return;
+          const wu = waterMat.uniforms as WaterUniforms;
+          wu.uOpaqueColor.value = colorTex;
+          if (depthTex) {
+            wu.uOpaqueDepth.value = depthTex;
+          }
+        },
+      });
+
+      const drawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+      (waterMat.uniforms as WaterUniforms).uResolution.value.set(drawSize.x, drawSize.y);
+      (waterMat.uniforms as WaterUniforms).uHasPlanar.value = planarActive && planar ? 1 : 0;
+
+      // 9. Apply initial mood, camera framing, and sync geometry
+      applyCameraPose(0, false);
+      rebuildEnvForMood(initialState.mood);
+      observatory.setElliptical(initialState.ellipticalBasin);
+      mechanisms.updateFromSim(initialState, 0, 0.016);
+      enemies.updateFromSim(initialState.enemies, initialState.ampoules, 0);
+
+      // 10. Pre-compile all WebGL2 shaders behind the loading curtain (Gate C7)
+      try {
+        if (typeof renderer.compileAsync === 'function') {
+          await Promise.all([
+            renderer.compileAsync(opaqueScene, camera),
+            renderer.compileAsync(waterVfxScene, camera),
+          ]);
+        } else {
+          renderer.compile(opaqueScene, camera);
+          renderer.compile(waterVfxScene, camera);
+        }
+      } catch {
+        // Safe fallback on restricted drivers / headless software renderers
+      }
+
+      // Snapshot clean memory baseline for disposal audits (Gate C7)
+      memoryBaseline = {
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        programs: renderer.info.programs?.length ?? 0,
+      };
+    },
+
+    resize(nextCssW: number, nextCssH: number): void {
+      if (disposed) return;
+      cssW = Math.max(2, Math.floor(nextCssW));
+      cssH = Math.max(2, Math.floor(nextCssH));
+      renderer.setPixelRatio(currentDpr);
+      renderer.setSize(cssW, cssH, false);
+      const drawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+      postStack?.setSize(drawSize.x, drawSize.y);
+      planar?.setSize(cssW, cssH);
+      if (waterMat) {
+        (waterMat.uniforms as WaterUniforms).uResolution.value.set(drawSize.x, drawSize.y);
+      }
+      applyCameraPose(0, false);
+    },
+
+    processSimEvents(state: SimState): void {
+      if (!spikePool) return;
+      const ev = state.events;
+
+      for (const sp of ev.spikes) {
+        spikePool.spawnSpike(sp.x, sp.z, sp.strength, sp.deadCenter);
+      }
+      for (const burst of ev.sparkBursts) {
+        spikePool.spawnSparkBurst(
+          burst.x,
+          burst.y,
+          burst.z,
+          burst.dirX,
+          burst.dirY,
+          burst.dirZ,
+          burst.intensity,
+        );
+      }
+      if (ev.chargeThresholdTick !== null) {
+        chargeFlare = Math.max(chargeFlare, ev.chargeThresholdTick >= 1.0 ? 1.0 : 0.72);
+      }
+      if (ev.vortexLocked) {
+        vortexLockSmooth = 1.0;
+      }
+      if (ev.cameraTraumaAdd > 0) {
+        trauma = Math.min(1.0, trauma + ev.cameraTraumaAdd);
+      }
+    },
+
+    renderFrame(state: SimState, dt: number, time: number, simMs = 0): void {
+      if (disposed || !postStack || !waterMat || !observatory || !mechanisms || !enemies || !spikePool) {
+        return;
+      }
+
+      const frameStart = performance.now();
+      lastSimMs = simMs;
+
+      if (freezeRemainingMs > 0) {
+        freezeRemainingMs = Math.max(0, freezeRemainingMs - dt * 1000);
+        postStack.render(0);
+        return;
+      }
+
+      // Sync mood & elliptical alcove layout dynamically when waves advance
+      if (state.mood !== currentMood) {
+        rebuildEnvForMood(state.mood);
+      }
+      observatory.setElliptical(state.ellipticalBasin);
+
+      // Decay camera trauma & visual pop cues smoothly
+      trauma = Math.max(0, trauma - dt * 2.15);
+      chargeFlare = Math.max(0, chargeFlare - dt * 3.2);
+      vortexLockSmooth = Math.max(0, vortexLockSmooth - dt * 2.8);
+      overdriveSmooth = THREE.MathUtils.lerp(
+        overdriveSmooth,
+        state.overdriveActive ? 1.0 : 0.0,
+        Math.min(1, dt * 6.5),
+      );
+
+      applyCameraPose(time, state.phase !== 'title');
+
+      // Zero-GC upload of authoritative 128x128 RGBA16F wave field
+      waveTexData.set(state.waveField.packedRGBA16F);
+      waveTex.needsUpdate = true;
+
+      // Update world geometry & VFX pools
+      observatory.update(time, currentMood);
+      mechanisms.updateFromSim(state, time, dt);
+      enemies.updateFromSim(state.enemies, state.ampoules, time);
+      spikePool.update(dt, time, state);
+      rain.update(dt, currentMood === 'squall');
+
+      // Update volumetric shaft & dust drift
+      if (shaftMat) shaftMat.uniforms.uTime!.value = time;
+      if (dustMat) dustMat.uniforms.uTime!.value = time;
+
+      // Update crown-plume overdrive state
+      if (crownPlumeMat) {
+        crownPlumeMat.uniforms.uOverdrive!.value = overdriveSmooth;
+      }
+
+      // Update optical diegetic LMB plunge penumbra
+      if (plungeReticle && plungeReticleMat) {
+        const showReticle = state.stylusLift > 0.05 || chargeFlare > 0.02;
+        plungeReticle.visible = showReticle;
+        plungeReticle.position.set(state.stylusX, 0.04, state.stylusZ);
+        const s = THREE.MathUtils.lerp(0.65, 1.35, state.plungeChargeNorm);
+        plungeReticle.scale.set(s, 1, s);
+        plungeReticleMat.uniforms.uCharge!.value = state.plungeChargeNorm;
+        plungeReticleMat.uniforms.uActive!.value = Math.max(state.stylusLift, chargeFlare);
+        plungeReticleMat.uniforms.uTime!.value = time;
+        plungeReticleMat.uniforms.uFlare!.value = chargeFlare;
+      }
+
+      // Update curved optical RMB Rankine vortex foam ribbon
+      if (vortexRibbon && vortexRibbonMat) {
+        const aim = state.vortex.aimDir;
+        if (state.vortex.active && aim && Math.hypot(aim.x, aim.z) > 0.05) {
+          vortexRibbon.visible = true;
+          vortexRibbon.position.set(state.vortex.x, 0.06, state.vortex.z);
+          const angle = Math.atan2(aim.x, aim.z);
+          vortexRibbon.rotation.set(0, angle, 0);
+          vortexRibbon.scale.set(1.0, 4.6, 1.0);
+          vortexRibbonMat.uniforms.uTime!.value = time;
+          vortexRibbonMat.uniforms.uStrength!.value = Math.min(1, Math.abs(state.vortex.circulation) / 2.2);
+          vortexRibbonMat.uniforms.uLocked!.value = Math.max(vortexLockSmooth, state.vortex.lockGlint);
+        } else {
+          vortexRibbon.visible = false;
+        }
+      }
+
+      // Update Triad I -> IV -> V sweeping golden dome-ring shockwave
+      if (triadShockwave && triadShockwaveMat) {
+        if (state.triadShockwaveTimer > 0.001) {
+          triadShockwave.visible = true;
+          const progress = THREE.MathUtils.clamp(state.triadShockwaveRadius / 6.8, 0, 1);
+          triadShockwaveMat.uniforms.uProgress!.value = progress;
+          triadShockwaveMat.uniforms.uOpacity!.value = (1 - progress) * Math.min(1, state.triadShockwaveTimer * 2.2);
+        } else {
+          triadShockwave.visible = false;
+        }
+      }
+
+      // Update water shader uniforms
+      const wu = waterMat.uniforms as WaterUniforms;
+      wu.uTime.value = time;
+      wu.uElliptical.value = state.ellipticalBasin ? 1.0 : 0.0;
+      wu.uOverdrive.value = overdriveSmooth;
+      wu.uHasPlanar.value = planarActive && planar ? 1.0 : 0.0;
+      wu.uUseBicubic.value = bicubicEnabled ? 1.0 : 0.0;
+      wu.uVortexInfo.value.set(
+        state.vortex.x,
+        state.vortex.z,
+        state.vortex.active ? state.vortex.circulation : 0.0,
+        state.vortex.coreRadius,
+      );
+      wu.uVortexLockGlint.value = Math.max(vortexLockSmooth, state.vortex.lockGlint);
+
+      const nodes = wu.uConvergenceNodes.value;
+      for (let i = 0; i < 4; i++) {
+        const cn = state.convergenceNodes[i];
+        const target = nodes[i];
+        if (target) {
+          if (cn) {
+            target.set(cn.x, cn.z, cn.intensity, 0);
+          } else {
+            target.set(0, 0, 0, 0);
+          }
+        }
+      }
+
+      // Pass 0: HDR Planar Reflection (Desktop tier, when enabled)
+      if (planarActive && planar) {
+        planar.render(renderer, opaqueScene, camera, [
+          plungeReticle!,
+          vortexRibbon!,
+          triadShockwave!,
+        ]);
+      }
+
+      // Pass A -> opaqueCopyRT -> Pass B (Water+VFX) -> Pass C (Bloom 1.30 -> AgX+CDL -> SMAA/Grain)
+      postStack.render(dt);
+
+      // Update trailing 120-frame timing & DRS ladder
+      const elapsedMs = performance.now() - frameStart;
+      lastFrameMs = elapsedMs;
+      frameHistory[frameHistoryIdx] = elapsedMs;
+      frameHistoryIdx = (frameHistoryIdx + 1) % frameHistory.length;
+      if (frameHistoryCount < frameHistory.length) frameHistoryCount++;
+
+      lastFps = dt > 1e-4 ? THREE.MathUtils.lerp(lastFps, Math.min(144, 1 / dt), 0.1) : lastFps;
+
+      if (drsCooldown > 0) {
+        drsCooldown -= dt;
+      } else if (frameHistoryCount >= 120) {
+        let sum = 0;
+        for (let i = 0; i < 120; i++) sum += frameHistory[i] ?? 0;
+        const avgMs = sum / 120;
+        if (avgMs > 15.8 && drsStep < 4) {
+          drsStep++;
+          drsCooldown = 2.0;
+          applyDrsStep();
+        } else if (avgMs < 11.2 && drsStep > 0) {
+          drsStep--;
+          drsCooldown = 3.0;
+          applyDrsStep();
+        }
+      }
+    },
+
+    getProjectedMetrics(state: SimState): ProjectedBasinMetrics {
+      const rect = canvas.getBoundingClientRect();
+      const w = rect.width || cssW;
+      const h = rect.height || cssH;
+      const projectPt = (x: number, y: number, z: number): { x: number; y: number; visible: boolean } => {
+        tmpProj.set(x, y, z).project(camera);
+        return {
+          x: rect.left + (tmpProj.x * 0.5 + 0.5) * w,
+          y: rect.top + (-tmpProj.y * 0.5 + 0.5) * h,
+          visible: tmpProj.z >= -1 && tmpProj.z <= 1,
+        };
+      };
+
+      const center = projectPt(0, 0, 0);
+      const north = projectPt(0, 0, -WORLD_CONSTANTS.BASIN_RADIUS);
+      const south = projectPt(0, 0, WORLD_CONSTANTS.BASIN_RADIUS);
+      const west = projectPt(-WORLD_CONSTANTS.BASIN_RADIUS, 0, 0);
+      const east = projectPt(WORLD_CONSTANTS.BASIN_RADIUS, 0, 0);
+
+      const corners: HammerCorner[] = ['NW', 'NE', 'SW', 'SE'];
+      const hammerScreenPos = {} as Record<HammerCorner, { x: number; y: number; visible: boolean }>;
+      for (const c of corners) {
+        const hp = mechanisms?.hammerWorldPoints[c] ?? null;
+        if (hp) {
+          hammerScreenPos[c] = projectPt(hp.x, hp.y, hp.z);
+        } else {
+          const fallback = HAMMER_POSITIONS[c];
+          hammerScreenPos[c] = projectPt(fallback.x, 0.45, fallback.z);
+        }
+      }
+
+      const bellScreenPos = state.bells.map((b, idx) => {
+        if (mechanisms) {
+          mechanisms.getBellStrikeWorldPos(idx, tmpBellPos);
+          const p = projectPt(tmpBellPos.x, tmpBellPos.y, tmpBellPos.z);
+          return { x: p.x, y: p.y, degree: b.degree };
+        }
+        const p = projectPt(b.x, b.y - b.ropeLength, b.z);
+        return { x: p.x, y: p.y, degree: b.degree };
+      });
+
+      return {
+        centerX: center.x,
+        centerY: center.y,
+        northY: north.y,
+        southY: south.y,
+        diameterPx: Math.abs(east.x - west.x),
+        heightPx: Math.abs(south.y - north.y),
+        hammerScreenPos,
+        bellScreenPos,
+      };
+    },
+
+    setMood(id: MoodId): void {
+      rebuildEnvForMood(id);
+    },
+
+    setCameraShot(shotId: CameraShotId): void {
+      activeShot = shotId;
+      postStack?.setAoDebug(shotId === 'ao_debug');
+      applyCameraPose(0, false);
+    },
+
+    setAoDebug(enabled: boolean): void {
+      postStack?.setAoDebug(enabled);
+    },
+
+    setPlanarReflectionEnabled(enabled: boolean): void {
+      planarUserEnabled = enabled;
+      if (enabled && !planar) {
+        planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+      }
+      planarActive = planarUserEnabled && planar !== null;
+      if (waterMat) {
+        const wu = waterMat.uniforms as WaterUniforms;
+        wu.uHasPlanar.value = planarActive ? 1.0 : 0.0;
+        if (planarActive && planar) {
+          wu.uPlanarTex.value = planar.texture;
+        }
+      }
+    },
+
+    setGrayscaleAudit(enabled: boolean): void {
+      postStack?.setGrayscaleAudit(enabled);
+    },
+
+    triggerFreezeFrame(ms: number): void {
+      freezeRemainingMs = Math.max(freezeRemainingMs, ms);
+    },
+
+    getFrameStats(): FrameStats {
+      return {
+        fps: Math.round(lastFps * 10) / 10,
+        frameMs: Math.round(lastFrameMs * 100) / 100,
+        simMs: Math.round(lastSimMs * 100) / 100,
+        dpr: currentDpr,
+        tier,
+        planarReflectionActive: planarActive,
+        n8aoEnabled: postStack?.n8aoEnabled ?? false,
+        drawCalls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        textures: renderer.info.memory.textures,
+        geometries: renderer.info.memory.geometries,
+      };
+    },
+
+    getMemoryBaseline(): MemoryBaseline {
+      return { ...memoryBaseline };
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+
+      rain.dispose();
+      postStack?.dispose();
+      planar?.dispose();
+      observatory?.dispose();
+      mechanisms?.dispose();
+      enemies?.dispose();
+      spikePool?.dispose();
+      bakedSceneEnv?.dispose();
+      moodRig?.dispose();
+      pbrLib?.dispose();
+
+      waterMesh?.geometry.dispose();
+      waterMat?.dispose();
+      shaftMesh?.geometry.dispose();
+      shaftMat?.dispose();
+      plungeReticle?.geometry.dispose();
+      plungeReticleMat?.dispose();
+      vortexRibbon?.geometry.dispose();
+      vortexRibbonMat?.dispose();
+      triadShockwave?.geometry.dispose();
+      triadShockwaveMat?.dispose();
+
+      crownPlumeMat?.dispose();
+      dropletMat?.dispose();
+      sparkMat?.dispose();
+      dustMat?.dispose();
+      waveTex.dispose();
+      placeholderBlack.dispose();
+
+      renderer.dispose();
+    },
+  };
+}

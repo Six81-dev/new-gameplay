@@ -1,0 +1,25 @@
+{
+  "name": "antinode",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ANTINODE — Photorealistic 3D constructive-interference hydraulic wave-alchemy game (Three.js + WebGL2 + TypeScript)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "n8ao": "^1.9.3",
+    "postprocessing": "^6.36.7",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}
