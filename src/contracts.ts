@@ -234,6 +234,8 @@ export interface HudCallbacks {
   onToggleVortexMode: () => void;
   getCameraMotion: () => CameraMotion;
   onSelectCameraMotion: (motion: CameraMotion) => void;
+  getActionShots: () => boolean;
+  onSelectActionShots: (on: boolean) => void;
   onOpenLeaderboard: () => void;
 }
 

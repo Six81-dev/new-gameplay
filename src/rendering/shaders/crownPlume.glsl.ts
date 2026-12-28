@@ -126,6 +126,11 @@ void main() {
   float streak = noise2(ring * 6.0 + vec2(h * 2.2 - uTime * 2.6, 3.1)) * 0.6 +
                  noise2(ring * 15.0 + vec2(h * 5.0 - uTime * 4.2, 7.7)) * 0.4;
 
+  // Up close the thin crown must read as spray, so break it with much finer noise
+  float fine = noise2(ring * 34.0 + vec2(h * 16.0 - uTime * 5.0, 1.7)) * 0.6 +
+               noise2(ring * 80.0 + vec2(h * 38.0 - uTime * 8.0, 4.9)) * 0.4;
+  streak = mix(streak * 0.45 + fine * 0.55, streak, jet);
+
   // The crown tears from the lip down; the jet stays solid and only breaks up late
   float tear = mix(h * 0.72 + uProgress * 0.55, h * 0.30 + uProgress * 0.62 - 0.12, jet);
   float solid = smoothstep(tear - 0.10, tear + 0.06, streak + 0.24);
@@ -137,7 +142,7 @@ void main() {
   vec3 behind = texture2D(uOpaqueColor, clamp(screenUv - viewN.xy * mix(0.012, 0.020, jet), 0.002, 0.998)).rgb;
   vec3 absorb = mix(vec3(0.80, 0.92, 0.95), vec3(0.52, 0.78, 0.84), jet);
   vec3 litColor = behind * absorb;
-  litColor = mix(litColor, uSkyTint * 1.1, clamp(fresnel, 0.0, 0.55));
+  litColor = mix(litColor, uSkyTint * 1.1, clamp(fresnel, 0.0, mix(0.16, 0.55, jet)));
 
   vec3 H = normalize(uKeyDir + V);
   float spec = pow(clamp(dot(normalize(N + vec3(streak - 0.5) * 0.35), H), 0.0, 1.0), 90.0);
@@ -156,7 +161,7 @@ void main() {
   litColor = mix(litColor, uFogColor, clamp(fogFactor, 0.0, 0.95));
 
   // Refraction already contains the background, so the body can be nearly opaque
-  float alpha = clamp(solid * lifeAlpha * mix(0.80, 0.94, max(jet, foam)) * smoothstep(0.0, 0.05, h), 0.0, 0.96);
+  float alpha = clamp(solid * lifeAlpha * mix(0.22 + 0.62 * foam, 0.94, jet) * smoothstep(0.0, 0.05, h), 0.0, 0.96);
   if (alpha < 0.015) discard;
 
   gl_FragColor = vec4(litColor * alpha, alpha);

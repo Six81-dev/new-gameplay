@@ -1214,6 +1214,14 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         </div>
 
         <div class="antinode-setting-group">
+          <div class="antinode-setting-label">Action Shots</div>
+          <div class="antinode-seg-row">
+            <button type="button" class="antinode-seg-btn" data-shots="on">On</button>
+            <button type="button" class="antinode-seg-btn" data-shots="off">Off</button>
+          </div>
+        </div>
+
+        <div class="antinode-setting-group">
           <div class="antinode-setting-label">Touch Occlusion Offset</div>
           <div class="antinode-seg-row" data-el="occRow">
             ${OCCLUSION_PRESETS.map(
@@ -1528,6 +1536,13 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       return;
     }
 
+    const shotsBtn = target.closest<HTMLElement>('[data-shots]');
+    if (shotsBtn !== null) {
+      callbacks.onSelectActionShots(shotsBtn.dataset.shots === 'on');
+      syncCameraButtons();
+      return;
+    }
+
     const lbTabBtn = target.closest<HTMLElement>('[data-lb-tab]');
     if (lbTabBtn !== null) {
       const t = lbTabBtn.dataset.lbTab;
@@ -1569,6 +1584,14 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
     const current = callbacks.getCameraMotion();
     container.querySelectorAll<HTMLElement>('[data-cam]').forEach((b) => {
       const active = b.dataset.cam === current;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    // Close-ups follow the camera setting: with motion off they never play
+    const shotsOn = callbacks.getActionShots() && current !== 'off';
+    container.querySelectorAll<HTMLButtonElement>('[data-shots]').forEach((b) => {
+      const active = (b.dataset.shots === 'on') === shotsOn;
+      b.disabled = current === 'off';
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     });

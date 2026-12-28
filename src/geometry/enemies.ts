@@ -39,7 +39,7 @@ function createRammerHullGeometry(): THREE.BufferGeometry {
     new THREE.Vector2(0.20, 0.44),
     new THREE.Vector2(0.001, 0.46),
   ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+  const geo = new THREE.LatheGeometry(pts, 64);
   geo.rotateX(Math.PI * 0.5);
   geo.computeVertexNormals();
   return ensureUv1(geo);
@@ -54,7 +54,7 @@ function createRammerCollarGeometry(): THREE.BufferGeometry {
     new THREE.Vector2(0.354, 0.128),
     new THREE.Vector2(0.320, 0.150),
   ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+  const geo = new THREE.LatheGeometry(pts, 64);
   geo.rotateX(Math.PI * 0.5);
   geo.computeVertexNormals();
   return ensureUv1(geo);
@@ -121,7 +121,7 @@ function createAmpouleFlaskGeometry(): THREE.BufferGeometry {
     new THREE.Vector2(0.12, -0.22),
     new THREE.Vector2(0.001, -0.22),
   ];
-  const geo = new THREE.LatheGeometry(pts, 24);
+  const geo = new THREE.LatheGeometry(pts, 64);
   geo.computeVertexNormals();
   return ensureUv1(geo);
 }
@@ -173,35 +173,35 @@ export function createEnemyMeshPool(mats: PbrMaterialLibrary): EnemyMeshPool {
   // --- Shared Geometries ---
   const rammerHullGeo = createRammerHullGeometry();
   const rammerCollarGeo = createRammerCollarGeometry();
-  const rammerNoseGeo = createBeveledCylinder(0.025, 0.21, 0.34, 20, 0.022, 2);
+  const rammerNoseGeo = createBeveledCylinder(0.025, 0.21, 0.34, 56, 0.022, 2);
   rammerNoseGeo.rotateX(Math.PI * 0.5);
   const rammerFinGeo = createChamferedBox(0.055, 0.24, 0.38, 0.012, 1);
-  const rammerShroudGeo = createBeveledRing(0.18, 0.24, 0.14, 16, 0.012);
+  const rammerShroudGeo = createBeveledRing(0.18, 0.24, 0.14, 48, 0.012);
   rammerShroudGeo.rotateX(Math.PI * 0.5);
 
   const pingerFloatGeo = createBeveledRing(0.32, 0.44, 0.14, 6, 0.026);
   const pingerBandGeo = createBeveledRing(0.33, 0.455, 0.06, 6, 0.012);
   const pingerLegGeo = createBeveledCylinder(0.036, 0.048, 0.58, 10, 0.008, 1);
-  const pingerBellGeo = createBeveledCylinder(0.12, 0.26, 0.32, 18, 0.022, 2);
-  const pingerRimGeo = createBeveledRing(0.22, 0.275, 0.05, 18, 0.008);
+  const pingerBellGeo = createBeveledCylinder(0.12, 0.26, 0.32, 48, 0.022, 2);
+  const pingerRimGeo = createBeveledRing(0.22, 0.275, 0.05, 48, 0.008);
   const pingerGearGeo = createEscapementGearGeometry(0.16, 0.24, 0.055, 8);
   const pingerPulseGeo = createBeveledRing(0.90, 1.00, 0.018, 40, 0.005);
 
-  const mineSphereGeo = new THREE.SphereGeometry(0.22, 18, 14);
+  const mineSphereGeo = new THREE.SphereGeometry(0.22, 40, 28);
   ensureUv1(mineSphereGeo);
-  const mineBandGeo = createBeveledRing(0.20, 0.238, 0.05, 18, 0.008);
+  const mineBandGeo = createBeveledRing(0.20, 0.238, 0.05, 40, 0.008);
   const mineSpikeGeo = createBeveledCylinder(0.012, 0.036, 0.12, 8, 0.005, 1);
   const tetherRodGeo = createBeveledCylinder(0.022, 0.022, 1.0, 8, 0.004, 1);
 
   const bossBaseGeo = createBeveledCylinder(1.06, 1.18, 0.48, 8, 0.034, 2);
-  const bossDrumGeo = createBeveledCylinder(0.68, 0.86, 1.18, 16, 0.028, 2);
-  const bossGalleryGeo = createBeveledRing(0.62, 0.82, 0.12, 16, 0.018);
-  const bossCapGeo = createBeveledCylinder(0.18, 0.62, 0.42, 12, 0.026, 2);
+  const bossDrumGeo = createBeveledCylinder(0.68, 0.86, 1.18, 56, 0.028, 2);
+  const bossGalleryGeo = createBeveledRing(0.62, 0.82, 0.12, 56, 0.018);
+  const bossCapGeo = createBeveledCylinder(0.18, 0.62, 0.42, 40, 0.026, 2);
   const bossCoreGeo = new THREE.OctahedronGeometry(0.32, 0);
   ensureUv1(bossCoreGeo);
   const bossCoreHaloGeo = createBeveledRing(0.36, 0.46, 0.04, 24, 0.008);
   const bossShutterSpan = THREE.MathUtils.degToRad(72);
-  const bossShutterGeo = createBeveledArcWall(0.96, 1.14, 0.92, -bossShutterSpan * 0.5, bossShutterSpan, 14, 0.028);
+  const bossShutterGeo = createBeveledArcWall(0.96, 1.14, 0.92, -bossShutterSpan * 0.5, bossShutterSpan, 56, 0.028);
   const bossArmGeo = createChamferedBox(0.16, 0.16, 0.42, 0.016, 1);
 
   const ampouleFlaskGeo = createAmpouleFlaskGeometry();
@@ -403,7 +403,7 @@ export function createEnemyMeshPool(mats: PbrMaterialLibrary): EnemyMeshPool {
     root.add(gallery);
 
     const cap = new THREE.Mesh(bossCapGeo, mats.bronzeCast);
-    cap.position.y = 2.08;
+    cap.position.y = 1.89; // seated on the gallery
     cap.castShadow = true;
     root.add(cap);
 
