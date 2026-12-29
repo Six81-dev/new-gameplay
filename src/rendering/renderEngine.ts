@@ -97,6 +97,15 @@ export interface RenderEngine extends RenderDebugController {
   dispose: () => void;
 }
 
+/** Lets a small scene (see src/launch) reuse this engine with its own staging, light and camera. */
+export interface EngineStaging {
+  tweakMood?: (rig: MoodEnvRig) => void;
+  dress?: (parts: { opaqueScene: THREE.Scene; waterVfxScene: THREE.Scene }) => void;
+  /** Sets position, orientation and fov. */
+  pose?: (camera: THREE.PerspectiveCamera, aspect: number) => void;
+  sky?: { clouds: number };
+}
+
 interface MoodWaterPalette {
   absorbSigma: [number, number, number];
   scatterTint: number;
@@ -306,7 +315,7 @@ function resolveQualitySpec(quality: GraphicsQuality, tier: QualityTier): Qualit
   };
 }
 
-export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
+export function createRenderEngine(canvas: HTMLCanvasElement, staging: EngineStaging = {}): RenderEngine {
   const tier = detectQualityTier();
   const isMobile = tier === 'mobile';
   let graphicsQuality: GraphicsQuality = loadGraphicsQuality(tier);
@@ -476,6 +485,20 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   function applyCameraPose(time: number, shakeActive: boolean): void {
     const aspect = cssW / Math.max(cssH, 1);
 
+    if (staging.pose) {
+      camera.aspect = aspect;
+      staging.pose(camera, aspect);
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      steadyCamera.copy(camera);
+      if (shakeActive && trauma > 0.002) {
+        const amt = trauma * trauma;
+        camera.rotation.x += Math.sin(time * 31.7) * amt * 0.012;
+        camera.rotation.z += Math.sin(time * 39.1) * amt * 0.012;
+      }
+      return;
+    }
+
     if (cameraOverride !== null) {
       tmpTarget.set(cameraOverride.target[0], cameraOverride.target[1], cameraOverride.target[2]);
       tmpCamPos.set(cameraOverride.pos[0], cameraOverride.pos[1], cameraOverride.pos[2]);
@@ -632,6 +655,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     const prevBaked = bakedSceneEnv;
 
     const nextRig = createMoodEnvRig(renderer, mood);
+    staging.tweakMood?.(nextRig);
     moodRig = nextRig;
     opaqueScene.environment = nextRig.envMap;
     opaqueScene.environmentIntensity = MOOD_WATER_PALETTES[mood].envIntensity;
@@ -654,6 +678,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     skyU.uSunDir!.value.copy(nextRig.keyDirection);
     skyU.uSunColor!.value.copy(nextRig.keyColor);
     skyU.uCloud!.value = mood === 'squall' ? 1.2 : mood === 'twilight' ? 0.7 : 0.4;
+    if (staging.sky) skyU.uCloud!.value = staging.sky.clouds;
     opaqueScene.background = nextRig.fogColor.clone().multiplyScalar(0.72);
 
     // Update brazier practical lights (decay = 2!)
@@ -886,6 +911,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       triadShockwave.position.y = 0.14;
       triadShockwave.visible = false;
       waterVfxScene.add(triadShockwave);
+
+      staging.dress?.({ opaqueScene, waterVfxScene });
 
       // 8. Build post-processing stack (strict two-layer non-feedback order!)
       postStack = createPostStack({

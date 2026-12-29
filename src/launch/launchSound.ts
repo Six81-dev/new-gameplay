@@ -1,0 +1,176 @@
+/**
+ * src/launch/launchSound.ts
+ * Every sound is caused by something you did, and then it stops. No hums or drones.
+ * Bell notes climb a D major pentatonic, so any run of hits sounds like a tune.
+ */
+
+const NOTES = [293.66, 329.63, 369.99, 440.0, 493.88, 587.33, 659.26, 739.99, 880.0];
+/** Tuned hand-bell partials: ratio, level, decay seconds. All consonant with the strike note. */
+const PARTIALS: ReadonlyArray<[number, number, number]> = [
+  [0.5, 0.34, 4.2],
+  [1, 0.6, 3.2],
+  [2, 0.34, 1.9],
+  [3, 0.17, 1.1],
+  [4, 0.09, 0.7],
+  [5.02, 0.05, 0.35],
+];
+
+export class LaunchSound {
+  private ctx: AudioContext | null = null;
+  private out: GainNode | null = null;
+  private room: ConvolverNode | null = null;
+  private noise: AudioBuffer | null = null;
+  private charge: { gain: GainNode; filter: BiquadFilterNode } | null = null;
+  muted = false;
+
+  /** Must be called from a tap or click. */
+  unlock(): void {
+    if (this.ctx) {
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+      return;
+    }
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    const ctx = new Ctor();
+    this.ctx = ctx;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.ratio.value = 4;
+    comp.connect(ctx.destination);
+    this.out = ctx.createGain();
+    this.out.gain.value = this.muted ? 0 : 0.85;
+    this.out.connect(comp);
+
+    const len = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const nd = this.noise.getChannelData(0);
+    for (let i = 0; i < len; i++) nd[i] = Math.random() * 2 - 1;
+
+    // Stone court: short, dark reverb
+    const irLen = Math.floor(ctx.sampleRate * 1.9);
+    const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      let lp = 0;
+      for (let i = 0; i < irLen; i++) {
+        lp += ((Math.random() * 2 - 1) - lp) * 0.28;
+        d[i] = lp * Math.pow(1 - i / irLen, 3.2);
+      }
+    }
+    this.room = ctx.createConvolver();
+    this.room.buffer = ir;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.5;
+    this.room.connect(wet);
+    wet.connect(this.out);
+
+    // Water drawing back while you hold: soft filtered noise, silent otherwise
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 200;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(filter).connect(gain).connect(this.out);
+    src.start();
+    this.charge = { gain, filter };
+    void ctx.resume().catch(() => undefined);
+  }
+
+  setMuted(m: boolean): void {
+    this.muted = m;
+    if (this.ctx && this.out) this.out.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.02);
+  }
+
+  suspend(hidden: boolean): void {
+    if (!this.ctx) return;
+    void (hidden ? this.ctx.suspend() : this.ctx.resume()).catch(() => undefined);
+  }
+
+  setCharge(active: boolean, amount: number): void {
+    if (!this.ctx || !this.charge) return;
+    const t = this.ctx.currentTime;
+    this.charge.gain.gain.setTargetAtTime(active ? 0.05 + 0.07 * amount : 0, t, active ? 0.05 : 0.015);
+    this.charge.filter.frequency.setTargetAtTime(180 + 620 * amount, t, 0.05);
+  }
+
+  private tone(freq: number, to: number, level: number, decay: number, delay = 0, wet = 0, type: OscillatorType = 'sine'): void {
+    const { ctx, out, room } = this;
+    if (!ctx || !out) return;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (to !== freq) o.frequency.exponentialRampToValueAtTime(to, t + decay * 0.6);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    o.connect(g).connect(out);
+    if (wet > 0 && room) {
+      const w = ctx.createGain();
+      w.gain.value = wet;
+      g.connect(w).connect(room);
+    }
+    o.start(t);
+    o.stop(t + decay + 0.05);
+  }
+
+  private burst(from: number, to: number, level: number, decay: number, wet = 0.2): void {
+    const { ctx, out, room, noise } = this;
+    if (!ctx || !out || !noise) return;
+    const t = ctx.currentTime;
+    const s = ctx.createBufferSource();
+    s.buffer = noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(from, t);
+    f.frequency.exponentialRampToValueAtTime(to, t + decay);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    s.connect(f).connect(g).connect(out);
+    if (room) {
+      const w = ctx.createGain();
+      w.gain.value = wet;
+      g.connect(w).connect(room);
+    }
+    s.start(t, Math.random());
+    s.stop(t + decay + 0.05);
+  }
+
+  erupt(power: number, hit: number): void {
+    const v = 0.95 + Math.random() * 0.1;
+    this.tone((120 + 40 * power) * v, 42, 0.5 + 0.35 * power, 0.32 + 0.15 * power);
+    this.burst(2600 + 3200 * power, 320, 0.2 + 0.22 * power, 0.4 + 0.35 * power);
+    if (hit > 0) this.tone(210 * v, 150, 0.28, 0.12, 0.012, 0.2, 'triangle');
+  }
+
+  ring(streak: number, speed: number): void {
+    const f = NOTES[Math.min(NOTES.length - 1, streak - 1)]!;
+    const level = 0.34 + Math.min(0.2, speed * 0.015);
+    for (const [ratio, amp, decay] of PARTIALS) this.tone(f * ratio, f * ratio, amp * level, decay, 0, 0.55);
+    this.burst(6000, 1800, 0.08, 0.05, 0.3);
+  }
+
+  splash(size: number): void {
+    this.burst(1500 + 1800 * size, 260, 0.06 + 0.2 * size, 0.22 + 0.3 * size);
+    // The bubble closing over it
+    const f = 380 - 170 * size;
+    this.tone(f, f * 1.9, 0.12 + 0.12 * size, 0.13, 0.05);
+  }
+
+  skip(): void {
+    this.burst(4200, 1500, 0.1, 0.09);
+    this.tone(520, 760, 0.07, 0.07);
+  }
+
+  knock(): void {
+    const v = 0.9 + Math.random() * 0.2;
+    this.tone(330 * v, 300 * v, 0.16, 0.09, 0, 0.3, 'triangle');
+    this.tone(880 * v, 860 * v, 0.05, 0.14, 0, 0.3);
+  }
+}
