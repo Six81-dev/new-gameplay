@@ -8,7 +8,8 @@ import { createRenderEngine } from '../rendering/renderEngine';
 import { RenderInterpolator } from '../rendering/renderInterpolator';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 import { WORLD_CONSTANTS } from '../sim/types';
-import { CREST, FIRES, GRAVITY, LaunchSim, MAX_LINK, makeBells } from './launchSim';
+import { ITEM_COLORS, Items } from './items';
+import { CREST, FINISH_FROM, GRAVITY, LaunchSim, MAX_ITEMS, makeBells } from './launchSim';
 import { HotBell, Lightning, Molten, Steam } from './forgeVfx';
 import { LaunchSound } from './launchSound';
 
@@ -29,7 +30,7 @@ const callEl = document.getElementById('call')!;
 const bestEl = document.getElementById('best')!;
 const markEl = document.getElementById('mark')!;
 const pips = document.getElementById('pips')!;
-pips.innerHTML = '<i></i>'.repeat(FIRES);
+pips.innerHTML = ITEM_COLORS.slice(0, MAX_ITEMS).map((c) => `<i style="--c:${c}"></i>`).join('');
 
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -54,7 +55,7 @@ function pose(camera: THREE.PerspectiveCamera, aspect: number): void {
 }
 
 // ---- things this toy has no use for
-const HIDE = /^(RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon)/;
+const HIDE = /^(EnemyMeshPool|RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon)/;
 
 const dotMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
 const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 7, 6), dotMat, DOTS);
@@ -77,6 +78,7 @@ let flare = 0;
 const bolts = new Lightning();
 const molten = new Molten();
 const steam = new Steam();
+const items = new Items();
 const hotBells: HotBell[] = [];
 const steamTint = new THREE.Color();
 let water: THREE.Object3D | undefined;
@@ -87,6 +89,7 @@ const engine = createRenderEngine(canvas, {
   pose,
   sky,
   fires: () => flames,
+  glows: () => items.lights,
   tweakMood(rig) {
     const k = SKIES[round % SKIES.length]!;
     sky.clouds = k.clouds;
@@ -118,7 +121,7 @@ const engine = createRenderEngine(canvas, {
     });
     for (const o of sideBells) o.visible = false;
     // Lights belong with the stone and metal they fall on
-    opaqueScene.add(molten.mesh, molten.light, bolts.light);
+    opaqueScene.add(items.group, molten.mesh, molten.light, bolts.light);
     waterVfxScene.add(dots, bolts.group, steam.mesh);
     water = waterVfxScene.getObjectByName('BasinWaterSurface');
     shock = waterVfxScene.getObjectByName('DiegeticTriadShockwave');
@@ -228,11 +231,10 @@ document.addEventListener('visibilitychange', () => {
 
 // ---- one line of help at a time, each shown only until it has been done
 const LESSONS = [
-  'Hold the water to raise a swell',
+  'Hold by the duck to raise a swell',
   'Let go when the ring turns gold',
-  'Tap them while they are up',
-  'Tap more to chain the lightning',
-  'Struck ones are dry. Back to the water',
+  'Tap it while it is up',
+  'Every hit brings another. Link them all',
 ];
 let lesson = 0;
 let lessonFor = Infinity;
@@ -244,7 +246,7 @@ function say(text: string, seconds = Infinity): void {
 function learned(step: number): void {
   if (step < lesson) return;
   lesson = step + 1;
-  say(LESSONS[lesson] ?? '', lesson === 4 ? 9 : Infinity);
+  say(LESSONS[lesson] ?? '', lesson >= 3 ? 7 : Infinity);
 }
 
 let resizeNeeded = true;
@@ -256,6 +258,7 @@ let slowFor = 0;
 let streakFor = 0;
 let finale = 0;
 let wasCrest = false;
+let toldCool = false;
 let best = 0;
 let runBest = 0;
 let hang = 0;
@@ -271,6 +274,7 @@ const m = new THREE.Matrix4();
 // ---- wet things drip, dry ones smoke
 const drips: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number }> = [];
 let dripDue = 0;
+const sprays: Array<{ bell: number; left: number; size: number }> = [];
 function shed(dt: number): void {
   dripDue += dt * 60;
   const n = Math.floor(dripDue);
@@ -289,6 +293,14 @@ function shed(dt: number): void {
       drips.push({ x: e.x + j(), y: e.y - 0.12 + j() * 0.5, z: e.z + j(), vx: e.vx * 0.4 + j(), vy: e.vy * 0.35, vz: e.vz * 0.4 + j(), r: 0.45 + Math.random() * 0.75 });
     }
   }
+  for (let i = sprays.length - 1; i >= 0; i--) {
+    const s = sprays[i]!;
+    if ((s.left -= dt) > 0) continue;
+    const b = state.bells[s.bell]!;
+    sound.hiss(Math.min(1, 0.25 + s.size * 5));
+    for (let k = 0; k < 3 + s.size * 45; k++) steam.puff(b.x + (Math.random() - 0.5) * 0.8, b.y - 1.6 + Math.random() * 0.6, b.z + 0.4, 0.75, 1.6, 0.45, 1.6);
+    sprays.splice(i, 1);
+  }
   let c = 0;
   for (let i = drips.length - 1; i >= 0; i--) {
     const d = drips[i]!;
@@ -296,7 +308,7 @@ function shed(dt: number): void {
     d.x += d.vx * dt;
     d.y += d.vy * dt;
     d.z += d.vz * dt;
-    if (d.y < sim.level) {
+    if (d.y < sim.level || d.z < -5.7) {
       drips.splice(i, 1);
       continue;
     }
@@ -417,15 +429,16 @@ function runFinale(real: number): void {
     engine.clearVfx();
     molten.clear();
     drips.length = 0;
+    sprays.length = 0;
     steam.clear();
     bolts.clear();
-    for (const o of sideBells) o.visible = true;
-    engine.setMood('twilight');
+    for (const o of sideBells) o.visible = sim.hung().length > 1;
+        engine.setMood('twilight');
   }
   if (finale >= 2.5) {
     flash.classList.remove('on');
     finale = 0;
-    say(round === 1 ? 'Three bells to melt' : 'Melt them again', 5);
+    say(`Next set: ${sim.need}${sim.hung().length > 1 ? ', and three bells' : ''}`, 5);
   }
 }
 
@@ -459,14 +472,14 @@ function handleEvents(): void {
   for (const f of ev.frozen) {
     sound.zap(f.count);
     learned(2);
-    if (f.count > 1) learned(3);
+    if (f.count >= sim.need) learned(3);
     const e = state.enemies.find((o) => o.id === f.id);
     if (!e) continue;
     sparks(e.x, e.y, e.z, 0.6);
     // Down from the sky for the first, across from the last one for the rest
     if (f.count === 1) bolts.strike({ x: e.x + 0.7, y: e.y + 4, z: e.z - 1.2 }, e, 0.9, 0.2);
     out.cameraTraumaAdd += 0.06 * f.count;
-    if (f.count > 1) banner(f.count === MAX_LINK ? 'Full chain!' : `${f.count} linked`, e, 0.8);
+    if (f.count > 1) banner(f.count === sim.need ? 'Full chain!' : `${f.count} of ${sim.need}`, e, 0.8);
   }
   if (ev.crack > 0) {
     sound.crack(ev.crack);
@@ -494,7 +507,6 @@ function handleEvents(): void {
   }
   if (ev.wave) {
     sound.wave();
-    say('');
     out.spikes.push({ x: sim.waveX, z: sim.waveZ, strength: 1.3, deadCenter: true } as (typeof out.spikes)[number]);
     out.cameraTraumaAdd += 0.6;
     state.triadShockwaveTimer = 1;
@@ -505,6 +517,28 @@ function handleEvents(): void {
       b.angVel = 3;
     }
     hang = 2.6;
+  }
+  for (const s of ev.spawned) {
+    sound.pop(state.enemies.length);
+    out.spikes.push({ x: s.x, z: s.z, strength: 0.4, deadCenter: false } as (typeof out.spikes)[number]);
+  }
+  for (const c of ev.cooled) {
+    const b = state.bells[c.bell]!;
+    // Spray arcs up onto the metal and flashes off as steam
+    for (let i = 0; i < Math.min(26, 6 + c.loss * 130) && drips.length < DOTS; i++) {
+      const t = 0.5 + Math.random() * 0.25;
+      const tx = b.x + (Math.random() - 0.5) * 1.0;
+      const ty = b.y - 1.5 + (Math.random() - 0.5) * 0.9;
+      const tz = b.z + 0.3;
+      const x = c.x + (Math.random() - 0.5) * 0.5;
+      const z = c.z + (Math.random() - 0.5) * 0.5;
+      drips.push({ x, y: 0.2, z, vx: (tx - x) / t, vy: (ty - 0.2) / t + 0.5 * GRAVITY * t, vz: (tz - z) / t, r: 0.6 + Math.random() * 0.8 });
+    }
+    sprays.push({ bell: c.bell, left: 0.6, size: c.loss });
+    if (!toldCool && c.loss > 0.04) {
+      toldCool = true;
+      say('Splashes cool the bell', 4);
+    }
   }
   for (const w of ev.quenched) {
     sound.hiss(0.35);
@@ -593,8 +627,8 @@ function frame(now: number): void {
   const ready = sim.ready() && finale === 0;
   if (ready !== wasReady) {
     wasReady = ready;
-    if (ready) say('Touch the water!');
-    else if (hint.textContent === 'Touch the water!') say('');
+    if (ready) say(sim.waves === 0 ? 'The set is complete. Touch the water!' : 'Touch the water!');
+    else if (hint.textContent?.endsWith('Touch the water!')) say(`Chain all ${sim.need} to melt the bell`, 5);
   }
   // No resetting a good run with a stray tap
   document.body.classList.toggle('busy', sim.inAir() > 0);
@@ -608,7 +642,16 @@ function frame(now: number): void {
   runForge(real, dt);
   const linked = sim.links.map((id) => state.enemies.find((e) => e.id === id)!);
   bolts.update(real, linked);
-  for (let i = 0; i < FIRES; i++) pips.children[i]!.classList.toggle('lit', i < sim.fires);
+  // One marker per member of the set: coloured once it is here, bright once the water is charged, big while linked
+  const hotTarget = sim.target();
+  document.body.classList.toggle('finish', sim.links.length >= sim.need && hotTarget >= 0 && sim.heat[hotTarget]! >= FINISH_FROM);
+  for (let i = 0; i < MAX_ITEMS; i++) {
+    const el = pips.children[i]!;
+    el.classList.toggle('off', i >= sim.need);
+    el.classList.toggle('here', i < state.enemies.length);
+    el.classList.toggle('lit', i < sim.fires);
+    el.classList.toggle('linked', sim.links.includes(i + 1));
+  }
   state.triadShockwaveTimer = Math.max(0, state.triadShockwaveTimer - dt);
   state.triadShockwaveRadius = sim.waveR > 0 ? sim.waveR * 1.2 : state.triadShockwaveRadius + dt * 8;
   if (sim.waveR > 0) state.triadShockwaveTimer = 1;
@@ -652,7 +695,10 @@ function frame(now: number): void {
   if (streakFor > 0 && (streakFor -= real) <= 0) streakEl.classList.remove('on');
   drawSwell();
   shed(dt);
-  interp.render(state, acc / DT, (mix) => engine.renderFrame(state, dt, time, 0, interp.prevWave, mix));
+  interp.render(state, acc / DT, (mix) => {
+    items.update(state.enemies, (id) => sim.isDry(id), (id) => sim.links.includes(id), dt, time);
+    engine.renderFrame(state, dt, time, 0, interp.prevWave, mix);
+  });
 }
 
 async function boot(): Promise<void> {

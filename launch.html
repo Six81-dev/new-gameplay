@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>Launch</title>
-    <meta name="claude:search" content="A small 3D water toy. Hold the water in a stone pool to raise a swell under floating brass machines and let go to throw them up. Tap them in the air to freeze them, link up to five with chain lightning, and they fire at the bell in turn. They come back dry and need the water again. Every strike feeds the fires and heats the bell until it melts into the pool in a cloud of steam." />
+    <meta name="claude:search" content="A small 3D water toy. Hold the water in a stone pool to raise a swell under a glowing rubber duck and let go to throw it up. Tap things in the air to freeze them and link them with chain lightning, and they fire at the bell in turn. Every hit brings another toy, until the whole set can be chained to finish the bell. They come back dry and need the water again. Every strike feeds the fires and heats the bell until it melts into the pool in a cloud of steam." />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body {
@@ -41,8 +41,11 @@
       #mark.crest { opacity: 1; border-color: #ffc04a; border-width: 8px; box-shadow: 0 0 30px #ffb03a, inset 0 0 30px #ffb03a90; }
       .tap.on { opacity: 0.95; }
       #pips { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 24px); left: calc(env(safe-area-inset-left, 0px) + 18px); display: flex; gap: 8px; pointer-events: none; }
-      #pips i { width: 13px; height: 17px; border-radius: 50% 50% 50% 50% / 70% 70% 32% 32%; background: #0d1430a0; box-shadow: 0 0 0 1.5px #ffe9c8b0; transition: background 0.3s, box-shadow 0.3s; }
-      #pips i.lit { background: #6fd0ff; box-shadow: 0 0 12px #3fb4ff; }
+      #pips i { width: 17px; height: 17px; box-sizing: border-box; border-radius: 50%; border: 2px solid #ffe9c8b0; background: #0d1430a0; transition: transform 0.2s, background 0.3s, box-shadow 0.3s; }
+      #pips i.off { display: none; }
+      #pips i.here { background: var(--c); border-color: #fff8; }
+      #pips i.lit.here { border-color: #fff; box-shadow: 0 0 12px var(--c); }
+      #pips i.linked { transform: scale(1.5); border-color: #bfe4ff; box-shadow: 0 0 16px #8fd0ff; }
       #flash { position: fixed; inset: 0; background: #fff3de; opacity: 0; pointer-events: none; transition: opacity 0.7s; }
       #flash.on { opacity: 1; transition: opacity 0.25s; }
       nav { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); right: calc(env(safe-area-inset-right, 0px) + 10px); display: flex; gap: 8px; }
@@ -55,11 +58,11 @@
     </style>
   </head>
   <body>
-    <canvas id="c" aria-label="A stone pool at sunset with floating brass machines and a bell"></canvas>
+    <canvas id="c" aria-label="A stone pool at sunset with a rubber duck and a hanging bell"></canvas>
     <div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div>
     <div id="mark"></div>
     <div id="call"><i></i></div>
-    <div id="hint">Hold the water to raise a swell</div>
+    <div id="hint">Hold by the duck to raise a swell</div>
     <div id="best"></div>
     <div id="pips" aria-hidden="true"></div>
     <div id="streak" aria-live="polite"></div>

@@ -58,6 +58,10 @@ export interface WaterUniforms {
   uBrazierColor: THREE.IUniform<THREE.Color>;
   uBrazierIntensity: THREE.IUniform<number>;
   uBrazierPos: THREE.IUniform<THREE.Vector3>;
+  uGlowCount: THREE.IUniform<number>;
+  /** xyz and strength of small lights floating on or above the water. */
+  uGlowPos: THREE.IUniform<THREE.Vector4[]>;
+  uGlowColor: THREE.IUniform<THREE.Color[]>;
   uVortexInfo: THREE.IUniform<THREE.Vector4>; // x, z, gamma, coreRadius
   uVortexLockGlint: THREE.IUniform<number>;
   uConvergenceNodes: THREE.IUniform<THREE.Vector4[]>; // 4 x (x, z, intensity, 0)
@@ -181,6 +185,9 @@ uniform float uCausticStrength;
 uniform float uRainIntensity;
 uniform float uOverdrive;
 
+uniform int uGlowCount;
+uniform vec4 uGlowPos[6];
+uniform vec3 uGlowColor[6];
 uniform vec3 uBrazierColor;
 uniform float uBrazierIntensity;
 uniform vec3 uBrazierPos;
@@ -620,6 +627,19 @@ void main() {
   vec3 color = mix(refracted, envRefl * filmColor, clamp(fresnel * 0.94, 0.0, 0.92));
   color += keySpec + brazierSpec;
 
+  // Glowing things: a pool of colour in the water under each, and a rippling streak towards the eye
+  vec3 glowR = reflect(-V, N);
+  for (int i = 0; i < 6; i++) {
+    if (i >= uGlowCount) break;
+    vec3 toG = uGlowPos[i].xyz - vWorldPos;
+    float g2 = dot(toG, toG);
+    float gd = sqrt(max(g2, 1e-4));
+    float aim = dot(glowR, toG) / gd;
+    float streak = exp((aim - 1.0) * 26.0) / (1.0 + g2 * 0.10);
+    float under = exp(-g2 * 0.85) * 0.55 + 0.16 / (1.0 + g2 * 1.6);
+    color += uGlowColor[i] * uGlowPos[i].w * (streak * 1.25 + under * (0.55 + 0.45 * N.y));
+  }
+
   // -------------------------------------------------------------------------
   // WAVE-SOUP READABILITY HIERARCHY:
   //  - Calm & medium ripples stay crystal-clear dark obsidian-slate
@@ -715,6 +735,9 @@ export function createWaterMaterial(
   envMap: THREE.Texture,
 ): THREE.ShaderMaterial {
   const uniforms: WaterUniforms = {
+    uGlowCount: { value: 0 },
+    uGlowPos: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+    uGlowColor: { value: Array.from({ length: 6 }, () => new THREE.Color()) },
     uWaveTex: { value: waveTex },
     uWavePrevTex: { value: wavePrevTex },
     uWaveMix: { value: 1 },

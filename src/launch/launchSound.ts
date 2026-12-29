@@ -224,6 +224,14 @@ export class LaunchSound {
     this.tone(180, 45, 0.25 + 0.4 * k, 0.35 + 0.3 * k);
   }
 
+  /** Something new bobs up. */
+  pop(count: number): void {
+    const f = NOTES[Math.min(NOTES.length - 1, count + 1)]!;
+    this.tone(f * 0.5, f, 0.24, 0.22);
+    this.tone(f, f, 0.1, 0.5, 0.08, 0.5);
+    this.burst(900, 2400, 0.1, 0.15);
+  }
+
   /** Hot metal meeting water. */
   hiss(size: number): void {
     this.burst(6500, 1900, 0.06 + 0.2 * size, 0.35 + 1.5 * size, 0.35);

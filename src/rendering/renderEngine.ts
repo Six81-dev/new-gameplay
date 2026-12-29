@@ -106,6 +106,8 @@ export interface EngineStaging {
   sky?: { clouds: number };
   /** Per-brazier strength 0..1, read every frame. */
   fires?: () => readonly number[];
+  /** Up to six small coloured lights the water picks up, read every frame. */
+  glows?: () => ReadonlyArray<{ x: number; y: number; z: number; color: THREE.Color; power: number }>;
 }
 
 interface MoodWaterPalette {
@@ -1082,6 +1084,15 @@ export function createRenderEngine(canvas: HTMLCanvasElement, staging: EngineSta
         wavePrevTex.needsUpdate = true;
       }
       (waterMat.uniforms as WaterUniforms).uWaveMix.value = prevWave ? waveMix : 1;
+      if (staging.glows) {
+        const gu = waterMat.uniforms as WaterUniforms;
+        const glows = staging.glows().slice(0, 6);
+        gu.uGlowCount.value = glows.length;
+        glows.forEach((g, i) => {
+          gu.uGlowPos.value[i]!.set(g.x, g.y, g.z, g.power);
+          gu.uGlowColor.value[i]!.copy(g.color);
+        });
+      }
       sky.material.uniforms.uTime!.value = time;
 
       // Update world geometry & VFX pools

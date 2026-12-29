@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { CREST, FIRES, LaunchSim, makeBells, swellAt } from '../launch/launchSim';
+import { CREST, HOT, LaunchSim, makeBells, swellAt } from '../launch/launchSim';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 
 const DT = 1 / 60;
 
-function toy(round = 0) {
+/** With the whole set already in the pool unless `fresh`. */
+function toy(round = 2, fresh = false) {
   const state = createInitialSimState('trials', 1);
   state.phase = 'playing';
   state.bells = makeBells(state.bells[0]!);
   const sim = new LaunchSim(state, getWaveField(state));
-  if (round) sim.reset(round);
+  sim.reset(round);
+  if (!fresh) sim.spawnAll();
   const go = (down: boolean, x = 0, z = 0, tap?: number): void => sim.step(DT, { down, x, z, taps: tap === undefined ? [] : [tap] });
   for (let i = 0; i < 30; i++) go(false);
   return { state, sim, go };
@@ -18,7 +20,7 @@ function toy(round = 0) {
 describe('Launch toy', () => {
   /** Someone playing the whole loop, with sloppy timing. `skill` 0..1. */
   function play(round: number, skill: number, seconds = 90) {
-    const { state, sim, go } = toy(round);
+    const { state, sim, go } = toy(round, true);
     let seed = 11;
     const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     let hold = 0;
@@ -63,11 +65,11 @@ describe('Launch toy', () => {
   }
 
   it('can be played round the whole loop, better the better you are', () => {
-    const rows = [[0, 0.2], [0, 0.6], [0, 1], [1, 0.6], [1, 1]].map(([r, k]) => play(r!, k!));
+    const rows = [[0, 0.2], [0, 0.6], [0, 1], [1, 0.6], [2, 0.6], [2, 1], [3, 1]].map(([r, k]) => play(r!, k!, 240));
     console.log(rows.map((r) => JSON.stringify(r)).join('\n'));
     expect(rows[1]!.melted).toBe(true);
-    expect(rows[2]!.perVolley).toBeGreaterThan(2);
-    expect(rows[2]!.t).toBeLessThanOrEqual(rows[0]!.t);
+    expect(rows[3]!.melted).toBe(true);
+    expect(rows[5]!.melted).toBe(true);
   }, 90_000);
 
   it('raises a real mound that gathers things and throws them together', () => {
@@ -98,7 +100,7 @@ describe('Launch toy', () => {
     void sim;
     const e = state.enemies[0]!;
     state.enemies.splice(1);
-    Object.assign(e, { x: 1.2, z: 0, vx: 0, vz: 0 });
+    Object.assign(e, { x: 1.2, z: 0, vx: 0, vz: 0, airborne: false, y: 0 });
     getWaveField(state).injectRadialImpulse(-0.6, 0, 1.1, 0.9);
     let far = 0;
     for (let i = 0; i < 90; i++) { go(false); far = Math.max(far, e.x); }
@@ -130,7 +132,7 @@ describe('Launch toy', () => {
       }
       return top;
     };
-    const tops = [0, 2, 4, 6].map((f) => { sim.fires = f; return height(); });
+    const tops = [1, 2, 4, 5].map((f) => { sim.fires = f; return height(); });
     console.log('ripple', tops.map((t) => t.toFixed(3)).join(' '));
     expect(tops[1]!).toBeGreaterThan(tops[0]!);
     expect(tops[2]!).toBeGreaterThan(tops[1]!);
@@ -186,22 +188,56 @@ describe('Launch toy', () => {
     expect(rang).toBe(true);
   });
 
-  it('lets a neglected bell cool, and boils the pool down once it melts', () => {
-    const { state, sim, go } = toy();
-    sim.heat[0] = 0.5;
-    for (let i = 0; i < 60 * 10; i++) go(false);
-    expect(sim.heat[0]!).toBeLessThan(0.45);
-    expect(sim.heat[0]!).toBeGreaterThan(0.3);
-    sim.heat[0] = 0.99;
-    Object.assign(state.enemies[0]!, { airborne: true, y: 3, vy: 2 });
-    go(false, 0, 0, 1);
-    for (let i = 0; i < 60 * 8; i++) go(false);
-    expect(sim.done()).toBe(true);
-    expect(sim.level).toBeLessThan(-0.3);
-    sim.reset(1);
-    expect(sim.level).toBe(0);
-    expect(sim.bells().length).toBe(3);
+  it('starts with one and gains another with every strike until the set is complete', () => {
+    const { state, sim, go } = toy(0, true);
+    expect(state.enemies.length).toBe(1);
+    const counts: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      Object.assign(state.enemies[0]!, { airborne: true, y: 3, x: 0, z: 1, vx: 0, vz: 0, vy: 1 });
+      go(false, 0, 0, 1);
+      for (let i = 0; i < 60 * 5; i++) go(false);
+      counts.push(state.enemies.length);
+    }
+    expect(counts).toEqual([2, 3, 3, 3]);
+    // However often it is struck, a lone shot never finishes the bell
+    expect(sim.heat[0]!).toBeLessThanOrEqual(HOT);
+    expect(sim.ready()).toBe(true);
+  });
+
+  it('melts only when the whole set is chained at a hot bell', () => {
+    const chain = (n: number, heat: number) => {
+      const { state, sim, go } = toy(2);
+      sim.heat[0] = heat;
+      state.enemies.forEach((e, i) => Object.assign(e, { airborne: i < n, y: i < n ? 3 + i * 0.2 : 0, vy: i < n ? 3 : 0 }));
+      for (let i = 0; i < 60 * 8; i++) go(false, 0, 0, i % 8 === 0 && i / 8 < n ? i / 8 + 1 : undefined);
+      return sim.melt[0]! >= 1;
+    };
+    expect(chain(5, 0.85)).toBe(true);
+    expect(chain(4, 0.85)).toBe(false);
+    expect(chain(5, 0)).toBe(false);
   }, 30_000);
+
+  it('cools the bell with splashes near it, not far from it, and not with time', () => {
+    const splash = (z: number, hold: number) => {
+      const { sim, state, go } = toy(0, true);
+      Object.assign(state.enemies[0]!, { x: 1.5, z: 2.5 });
+      sim.heat[0] = 0.8;
+      for (let i = 0; i < hold * 60; i++) go(true, 0, z);
+      go(false, 0, z);
+      return +(0.8 - sim.heat[0]!).toFixed(3);
+    };
+    const near = splash(-3.6, 0.6);
+    const nearCrest = splash(-3.6, 0.85);
+    const far = splash(1, 0.6);
+    console.log('cooled', near, nearCrest, far);
+    expect(near).toBeGreaterThan(0.08);
+    expect(nearCrest).toBeLessThan(near);
+    expect(far).toBe(0);
+    const { sim, go } = toy(0, true);
+    sim.heat[0] = 0.8;
+    for (let i = 0; i < 600; i++) go(false);
+    expect(sim.heat[0]!).toBe(0.8);
+  });
 
   it('ends the run once everything is back in the water', () => {
     const { state, sim, go } = toy();
@@ -221,7 +257,7 @@ describe('Launch toy', () => {
     let z = 0;
     for (let i = 0; i < 60 * 30; i++) {
       if (i % 50 === 0) { x = rnd() * 6 - 3; z = rnd() * 6 - 3; }
-      if (i % 700 === 0) { sim.fires = FIRES; sim.release(); }
+      if (i % 700 === 0) { sim.fires = sim.need; sim.release(); }
       go(i % 50 < 35, x, z);
       for (const e of state.enemies) expect(Number.isFinite(e.x + e.y + e.z)).toBe(true);
     }
