@@ -1,6 +1,6 @@
 /**
  * src/launch/main.ts
- * The launch toy: press the water, let go, throw things at a bell. Opens straight into play.
+ * The launch toy: raise the water, throw things up, chain lightning through them, melt the bell. Opens straight into play.
  */
 
 import * as THREE from 'three';
@@ -8,14 +8,14 @@ import { createRenderEngine } from '../rendering/renderEngine';
 import { RenderInterpolator } from '../rendering/renderInterpolator';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 import { WORLD_CONSTANTS } from '../sim/types';
-import { FIRES, GRAVITY, LaunchSim, MAX_LINK, makeBells, predict, shotFor, type Shot } from './launchSim';
+import { CREST, FIRES, GRAVITY, LaunchSim, MAX_LINK, makeBells } from './launchSim';
 import { HotBell, Lightning, Molten, Steam } from './forgeVfx';
 import { LaunchSound } from './launchSound';
 
 const DT = WORLD_CONSTANTS.FIXED_DT;
 const DOTS = 200;
-/** Your fingertip hides the spot it touches, so the push comes from just this side of it. */
-const FINGER_LEAD = 0.45;
+/** Your fingertip hides the spot it touches, so the swell rises just beyond it. */
+const FINGER_LEAD = -0.35;
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const hint = document.getElementById('hint')!;
@@ -57,11 +57,10 @@ function pose(camera: THREE.PerspectiveCamera, aspect: number): void {
 const HIDE = /^(RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon)/;
 
 const dotMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
-const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.085, 12, 10), dotMat, DOTS);
+const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 7, 6), dotMat, DOTS);
 dots.frustumCulled = false;
 dots.count = 0;
-const GOLD = new THREE.Color(3.4, 1.9, 0.45);
-const PLAIN = new THREE.Color(0.95, 1.0, 1.1);
+const DRIP = new THREE.Color(0.75, 0.95, 1.25);
 
 // ---- each finished round moves the evening on
 const SKIES = [
@@ -81,6 +80,7 @@ const steam = new Steam();
 const hotBells: HotBell[] = [];
 const steamTint = new THREE.Color();
 let water: THREE.Object3D | undefined;
+let shock: THREE.Object3D | undefined;
 const sideBells: THREE.Object3D[] = [];
 
 const engine = createRenderEngine(canvas, {
@@ -121,6 +121,7 @@ const engine = createRenderEngine(canvas, {
     opaqueScene.add(molten.mesh, molten.light, bolts.light);
     waterVfxScene.add(dots, bolts.group, steam.mesh);
     water = waterVfxScene.getObjectByName('BasinWaterSurface');
+    shock = waterVfxScene.getObjectByName('DiegeticTriadShockwave');
   },
 });
 
@@ -140,7 +141,6 @@ const taps: number[] = [];
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 const hitAt = new THREE.Vector3();
-/** Aim at the height where floaters are seen, not the water behind them. */
 const touchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.28);
 
 /** The flying thing under (or near) a fingertip. */
@@ -156,12 +156,12 @@ function flyingAt(sx: number, sy: number): number | undefined {
   return id;
 }
 
-/** The glowing bell, once the water is shaking hard enough. */
-function onReadyBell(sx: number, sy: number): boolean {
-  const b = sim.bells()[0];
-  if (!sim.ready() || !b) return false;
-  const p = engine.projectWorldToScreen(b.x, b.y - 1.45, b.z);
-  return Math.hypot(p.x - sx, p.y - sy) < Math.max(80, Math.min(window.innerWidth, window.innerHeight) * 0.2);
+/** Where a screen point meets the pool. */
+function toWater(sx: number, sy: number): THREE.Vector3 | null {
+  // engine.camera is the drawn view, so this is exactly what the finger covers
+  ndc.set((sx / window.innerWidth) * 2 - 1, 1 - (sy / window.innerHeight) * 2);
+  ray.setFromCamera(ndc, engine.camera);
+  return ray.ray.intersectPlane(touchPlane, hitAt);
 }
 
 function track(e: PointerEvent): void {
@@ -174,15 +174,17 @@ canvas.addEventListener('pointerdown', (e) => {
   sound.unlock();
   // Any finger, any time: hitting something in the air comes first
   const flyer = flyingAt(e.clientX, e.clientY);
-  if (onReadyBell(e.clientX, e.clientY) && finale === 0) {
-    sim.release();
-    return;
-  }
   if (flyer !== undefined) {
     taps.push(flyer);
     return;
   }
   if (pointer.down || finale > 0) return;
+  // The shaking water is waiting for a finger: the wave starts right there
+  if (sim.ready()) {
+    const w = toWater(e.clientX, e.clientY);
+    if (w) sim.release(w.x, w.z);
+    return;
+  }
   try {
     canvas.setPointerCapture(e.pointerId);
   } catch {
@@ -226,11 +228,11 @@ document.addEventListener('visibilitychange', () => {
 
 // ---- one line of help at a time, each shown only until it has been done
 const LESSONS = [
-  'Hold one of them, then let go',
-  'A gold arc means it will hit the bell',
-  'Tap it in the air',
+  'Hold the water to raise a swell',
+  'Let go when the ring turns gold',
+  'Tap them while they are up',
   'Tap more to chain the lightning',
-  'Every strike heats the bell',
+  'Struck ones are dry. Back to the water',
 ];
 let lesson = 0;
 let lessonFor = Infinity;
@@ -240,9 +242,9 @@ function say(text: string, seconds = Infinity): void {
   lessonFor = seconds;
 }
 function learned(step: number): void {
-  if (step !== lesson) return;
-  lesson++;
-  say(LESSONS[lesson] ?? '', lesson === 4 ? 6 : Infinity);
+  if (step < lesson) return;
+  lesson = step + 1;
+  say(LESSONS[lesson] ?? '', lesson === 4 ? 9 : Infinity);
 }
 
 let resizeNeeded = true;
@@ -253,7 +255,7 @@ let slow = 1;
 let slowFor = 0;
 let streakFor = 0;
 let finale = 0;
-let aimedBell = -1;
+let wasCrest = false;
 let best = 0;
 let runBest = 0;
 let hang = 0;
@@ -266,47 +268,59 @@ try {
 if (best > 1) bestEl.textContent = `Best ${best}`;
 const m = new THREE.Matrix4();
 
-function drawAim(): void {
-  let n = 0;
-  const dot = (x: number, y: number, z: number, size: number, c: THREE.Color): void => {
-    if (n >= DOTS) return;
-    m.makeScale(size, size, size).setPosition(x, y, z);
-    dots.setMatrixAt(n, m);
-    dots.setColorAt(n++, c);
-  };
-  const bells = sim.bells();
-  let onto = -1;
-  if (sim.press.active) {
-    for (const e of state.enemies) {
-      const main = e.id === sim.press.target;
-      const s: Shot | null = shotFor(sim.press, e, main ? bells : []);
-      if (!s) continue;
-      const path = predict(e, s, bells);
-      if (main) {
-        onto = path.bell;
-        const c = onto >= 0 ? GOLD : PLAIN;
-        path.points.forEach((p, i) => dot(p.x, p.y, p.z, (onto >= 0 ? 1.25 : 0.85) * (1 - (i / path.points.length) * 0.35), c));
-      } else {
-        // Others caught in the blast only get a short stub, so there is one clear arc to read
-        for (const p of path.points.slice(0, 4)) dot(p.x, p.y, p.z, 0.5, PLAIN);
-      }
+// ---- wet things drip, dry ones smoke
+const drips: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number }> = [];
+let dripDue = 0;
+function shed(dt: number): void {
+  dripDue += dt * 60;
+  const n = Math.floor(dripDue);
+  dripDue -= n;
+  for (const e of state.enemies) {
+    if (!e.airborne) continue;
+    if (sim.isDry(e.id)) {
+      if (Math.random() < n * 0.28) steam.puff(e.x, e.y, e.z, 0.42, 0.5, 0.42, 0.9);
+      continue;
+    }
+    // Pouring off on the way up, then thinning out
+    const rate = e.vy > 2 ? 1.6 : 0.45;
+    for (let k = 0; k < n; k++) {
+      if (Math.random() > rate || drips.length >= DOTS) continue;
+      const j = (): number => (Math.random() - 0.5) * 0.55;
+      drips.push({ x: e.x + j(), y: e.y - 0.12 + j() * 0.5, z: e.z + j(), vx: e.vx * 0.4 + j(), vy: e.vy * 0.35, vz: e.vz * 0.4 + j(), r: 0.45 + Math.random() * 0.75 });
     }
   }
-  if (onto !== aimedBell) {
-    aimedBell = onto;
-    if (onto >= 0) sound.align(sim.chain);
+  let c = 0;
+  for (let i = drips.length - 1; i >= 0; i--) {
+    const d = drips[i]!;
+    d.vy -= GRAVITY * dt;
+    d.x += d.vx * dt;
+    d.y += d.vy * dt;
+    d.z += d.vz * dt;
+    if (d.y < sim.level) {
+      drips.splice(i, 1);
+      continue;
+    }
+    m.makeScale(d.r * 0.8, d.r * (1 + Math.min(2.2, Math.abs(d.vy) * 0.28)), d.r * 0.8).setPosition(d.x, d.y, d.z);
+    dots.setMatrixAt(c, m);
+    dots.setColorAt(c++, DRIP);
   }
-  const target = bells[onto];
-  const call = sim.ready() ? bells[0] : undefined;
-  for (const b of state.bells) b.nextInTriad = b === target || b === call;
-  markEl.classList.toggle('on', target !== undefined);
-  if (target) {
-    const p = engine.projectWorldToScreen(target.x, target.y - 1.45, target.z);
-    markEl.style.transform = `translate(${p.x}px, ${p.y}px)`;
-  }
-  dots.count = n;
+  dots.count = c;
   dots.instanceMatrix.needsUpdate = true;
   if (dots.instanceColor) dots.instanceColor.needsUpdate = true;
+}
+
+/** The ring over the swell closes as it rises and turns gold on the crest. */
+function drawSwell(): void {
+  const on = sim.press.active;
+  const crest = on && sim.press.charge > CREST;
+  if (crest && !wasCrest) sound.align();
+  wasCrest = crest;
+  markEl.classList.toggle('on', on);
+  markEl.classList.toggle('crest', crest);
+  if (!on) return;
+  if (sim.press.held > 0.25) learned(0);
+  const p = engine.projectWorldToScreen(sim.press.x, 0.3 + sim.press.charge * 0.7, sim.press.z);
+  markEl.style.transform = `translate(${p.x}px, ${p.y}px) scale(${1.75 - 0.75 * sim.press.charge}, ${(1.75 - 0.75 * sim.press.charge) * 0.62})`;
 }
 
 function sparks(x: number, y: number, z: number, power = 1.4): void {
@@ -373,6 +387,10 @@ function runForge(real: number, dt: number): void {
     if (melting) field.injectRadialImpulse(x, z, 0.05, 0.35);
   }
   if (water) water.position.y = sim.level;
+  if (shock) {
+    shock.position.x = sim.waveR > 0 ? sim.waveX : 0;
+    shock.position.z = sim.waveR > 0 ? sim.waveZ : 0;
+  }
   const k = SKIES[round % SKIES.length]!;
   steamTint.set(k.horizon).lerp(new THREE.Color(1, 1, 1), 0.55).multiplyScalar(k === SKIES[1] ? 0.6 : 0.95);
   steam.update(dt, engine.camera, steamTint, glow * 0.6);
@@ -398,6 +416,7 @@ function runFinale(real: number): void {
     interp.reset();
     engine.clearVfx();
     molten.clear();
+    drips.length = 0;
     steam.clear();
     bolts.clear();
     for (const o of sideBells) o.visible = true;
@@ -426,11 +445,16 @@ function handleEvents(): void {
   out.sparkBursts.length = 0;
   out.cameraTraumaAdd = 0;
   if (ev.erupted) {
-    const { x, z, power, hit } = ev.erupted;
+    const { x, z, power, hit, crest } = ev.erupted;
     sound.erupt(power, hit);
     out.spikes.push({ x, z, strength: 0.45 + power * 0.95, deadCenter: power > 0.95 } as (typeof out.spikes)[number]);
     out.cameraTraumaAdd += 0.1 + power * 0.28;
     if (hit > 0) learned(0);
+    if (crest && hit > 0) {
+      learned(1);
+      banner(hit > 1 ? `Crest! ${hit} up` : 'Crest!', { x, y: 1.6, z }, 0.9);
+      hang = 2.5;
+    }
   }
   for (const f of ev.frozen) {
     sound.zap(f.count);
@@ -471,7 +495,7 @@ function handleEvents(): void {
   if (ev.wave) {
     sound.wave();
     say('');
-    out.spikes.push({ x: 0, z: 0, strength: 1.3, deadCenter: true } as (typeof out.spikes)[number]);
+    out.spikes.push({ x: sim.waveX, z: sim.waveZ, strength: 1.3, deadCenter: true } as (typeof out.spikes)[number]);
     out.cameraTraumaAdd += 0.6;
     state.triadShockwaveTimer = 1;
     state.triadShockwaveRadius = 0.3;
@@ -482,9 +506,9 @@ function handleEvents(): void {
     }
     hang = 2.6;
   }
-  for (const j of ev.joined) {
-    sound.erupt(0.45, 1);
-    out.spikes.push({ x: j.x, z: j.z, strength: 0.8, deadCenter: false } as (typeof out.spikes)[number]);
+  for (const w of ev.quenched) {
+    sound.hiss(0.35);
+    for (let i = 0; i < 4; i++) steam.puff(w.x, sim.level + 0.1, w.z, 0.7, 1.5, 0.4, 1.4);
   }
   for (const r of ev.rings) {
     sound.ring(r.chain, r.speed);
@@ -551,12 +575,10 @@ function frame(now: number): void {
   acc += dt;
 
   if (pointer.down) {
-    // engine.camera is the drawn view, so this is exactly what the finger covers
-    ndc.set((pointer.sx / window.innerWidth) * 2 - 1, 1 - (pointer.sy / window.innerHeight) * 2);
-    ray.setFromCamera(ndc, engine.camera);
-    if (ray.ray.intersectPlane(touchPlane, hitAt)) {
-      pointer.x = hitAt.x;
-      pointer.z = hitAt.z + FINGER_LEAD;
+    const w = toWater(pointer.sx, pointer.sy);
+    if (w) {
+      pointer.x = w.x;
+      pointer.z = w.z + FINGER_LEAD;
     }
   }
   while (acc >= DT) {
@@ -571,20 +593,18 @@ function frame(now: number): void {
   const ready = sim.ready() && finale === 0;
   if (ready !== wasReady) {
     wasReady = ready;
-    if (ready) say('Tap the bell!');
-    else if (hint.textContent === 'Tap the bell!') say('');
+    if (ready) say('Touch the water!');
+    else if (hint.textContent === 'Touch the water!') say('');
   }
   // No resetting a good run with a stray tap
   document.body.classList.toggle('busy', sim.inAir() > 0);
   callEl.classList.toggle('on', ready);
-  const b = sim.bells()[0];
-  if (ready && b) {
-    const p = engine.projectWorldToScreen(b.x, b.y - 1.45, b.z);
-    callEl.style.transform = `translate(${p.x}px, ${p.y}px)`;
+  if (ready) {
+    const p = engine.projectWorldToScreen(0, 0.2, 0);
+    callEl.style.transform = `translate(${p.x}px, ${p.y}px) scale(1.5, 0.9)`;
   }
 
   runFinale(real);
-
   runForge(real, dt);
   const linked = sim.links.map((id) => state.enemies.find((e) => e.id === id)!);
   bolts.update(real, linked);
@@ -597,7 +617,7 @@ function frame(now: number): void {
   state.enemies.forEach((e, i) => {
     const el = tapEls[i];
     if (!el) return;
-    const on = (sim.chain > 0 || finale > 0) && sim.tappable(e);
+    const on = sim.tappable(e) && (e.vy < 5 || sim.links.length > 0);
     el.classList.toggle('on', on);
     if (!on) return;
     const p = engine.projectWorldToScreen(e.x, e.y, e.z);
@@ -630,7 +650,8 @@ function frame(now: number): void {
   cam.intro = Math.max(0, cam.intro - real / 3.4);
 
   if (streakFor > 0 && (streakFor -= real) <= 0) streakEl.classList.remove('on');
-  drawAim();
+  drawSwell();
+  shed(dt);
   interp.render(state, acc / DT, (mix) => engine.renderFrame(state, dt, time, 0, interp.prevWave, mix));
 }
 

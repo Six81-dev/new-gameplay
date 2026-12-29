@@ -1,6 +1,7 @@
 /**
  * src/launch/launchSim.ts
- * One tool: press the water, let go, and whatever floats nearby is thrown away from your finger.
+ * Raise a swell to gather things and throw them up, link the wet ones with lightning, fire them at a bell.
+ * Firing dries them out, so everything has to come back through the water.
  * No enemies, score, timers or upgrades. DOM-free and Three-free so it can be tested alone.
  */
 
@@ -9,7 +10,16 @@ import type { BellState, EnemyState, EnemyType, SimState } from '../sim/types';
 import type { WaveField } from '../sim/waveField';
 
 export const GRAVITY = 9.8;
-export const CHARGE_S = 0.7;
+/** Time for a swell to reach its first crest, then how often it crests again while held. */
+export const CREST_S = 0.85;
+const CREST_EVERY_S = 1.2;
+/** Letting go above this counts as catching the crest. */
+export const CREST = 0.86;
+const SWELL_R = 1.5;
+/** How strongly slopes and passing crests move things. */
+const WAVE_SLIDE = 6;
+const WAVE_CARRY = 9;
+const GATHER_R = 2.6;
 /** Floaters are kept inside this radius so they are always within thumb reach. */
 export const ARENA_R = 2.9;
 const RIM_R = 5.45;
@@ -18,7 +28,7 @@ const FAR_R = 7.1;
 export interface LaunchEvents {
   pressed: boolean;
   /** Eruption strength 0..1, or null. */
-  erupted: { x: number; z: number; power: number; hit: number } | null;
+  erupted: { x: number; z: number; power: number; hit: number; crest: boolean } | null;
   /** `chain` counts rings close together, whichever floater made them. */
   rings: Array<{ x: number; y: number; z: number; bell: number; id: number; chain: number; speed: number }>;
   /** Floaters frozen by a tap this step, with how many are now linked. */
@@ -29,10 +39,10 @@ export interface LaunchEvents {
   batted: Array<{ id: number; bell: number }>;
   /** Bells that just got too hot to hold together. */
   melted: number[];
-  /** Floaters that jumped in because the juggle is going well. */
-  joined: Array<{ x: number; z: number }>;
   /** The stored-up energy was let go. */
   wave: boolean;
+  /** Dry, hot things that just got wet again. */
+  quenched: Array<{ x: number; z: number }>;
   splashes: Array<{ x: number; z: number; size: number }>;
   skips: number;
   knocks: number;
@@ -42,9 +52,10 @@ export interface Press {
   active: boolean;
   x: number;
   z: number;
+  /** How high the swell stands right now, 0..1. */
   charge: number;
-  /** The floater this press is mainly about, or -1. */
-  target: number;
+  /** Seconds held. */
+  held: number;
 }
 
 export interface PressInput {
@@ -57,65 +68,16 @@ export interface PressInput {
 
 export interface Shot { vx: number; vy: number; vz: number }
 
-export function reach(charge: number): number {
-  return 1.15 + 0.35 * charge;
-}
-
-/** How high up the column still catches something falling. */
-export function columnHeight(charge: number): number {
-  return 1.0 + 1.9 * charge;
-}
-
-/** Where a floater would go if the press ended now, or null when it is out of reach. */
-export function shotFor(press: Press, o: { x: number; y: number; z: number }, bells: readonly BellState[] = []): Shot | null {
-  const dx = o.x - press.x;
-  const dz = o.z - press.z;
-  const d = Math.hypot(dx, dz);
-  const r = reach(press.charge);
-  if (d > r || o.y > columnHeight(press.charge)) return null;
-  const off = d / r;
-  // Under the middle it goes straight up; a little off-centre is already a proper throw
-  const lean = Math.min(1, Math.max(0, (off - 0.06) / 0.3));
-  const out = lean * (1.7 + 2.5 * press.charge) + Math.max(0, off - 0.36) * 1.9;
-  const vy = 4.0 + 5.7 * press.charge;
-  if (d < 1e-4) return { vx: 0, vy, vz: 0 };
-  let nx = dx / d;
-  let nz = dz / d;
-  // Roughly at a bell means at the bell: fingers are wide
-  let best = ASSIST_OUTER;
-  let toX = 0;
-  let toZ = 0;
-  let aimed: BellState | null = null;
-  for (const b of bells) {
-    const bx = b.x - o.x;
-    const bz = b.z - o.z;
-    const bd = Math.hypot(bx, bz);
-    const ang = Math.acos(Math.max(-1, Math.min(1, (bx * nx + bz * nz) / bd)));
-    if (ang < best) {
-      best = ang;
-      toX = bx / bd;
-      toZ = bz / bd;
-      aimed = b;
-    }
+/** Height of a swell held for `t` seconds: up to a crest, then breathing. */
+export function swellAt(t: number): number {
+  if (t < CREST_S) {
+    const k = t / CREST_S;
+    return k * k * (3 - 2 * k);
   }
-  // Lined up with enough push behind it: lock on. Holding longer never overshoots.
-  if (aimed && best < ASSIST_INNER && lean > 0.5 && press.charge >= LOCK_CHARGE) return shotAtBell(o, aimed);
-  if (best < ASSIST_OUTER) {
-    const k = best < ASSIST_INNER ? 1 : 1 - (best - ASSIST_INNER) / (ASSIST_OUTER - ASSIST_INNER);
-    nx += (toX - nx) * k;
-    nz += (toZ - nz) * k;
-    const n = Math.hypot(nx, nz);
-    nx /= n;
-    nz /= n;
-  }
-  return { vx: nx * out, vy, vz: nz * out };
+  return 0.72 + 0.28 * Math.cos(((t - CREST_S) * Math.PI * 2) / CREST_EVERY_S);
 }
 
-const ASSIST_INNER = 0.33;
-const ASSIST_OUTER = 0.5;
-const LOCK_CHARGE = 0.55;
-
-/** A sure line to the bell, from anywhere. The skill is in the timing and the juggling. */
+/** A sure line to the bell, from anywhere. The skill is in the timing. */
 export function shotAtBell(o: { x: number; y: number; z: number }, bell: BellState): Shot {
   // Where it hangs, not where it happens to be swinging
   const b = getBellBodyPos({ ...bell, angle: 0 });
@@ -153,21 +115,6 @@ function fly(o: Body, bells: readonly BellState[], dt: number): number {
   return -1;
 }
 
-export interface Prediction { points: Array<{ x: number; y: number; z: number }>; bell: number }
-
-/** Follow a shot until it rings something, lands or hits stone. */
-export function predict(o: { x: number; y: number; z: number; radius: number }, s: Shot, bells: readonly BellState[]): Prediction {
-  const b: Body = { x: o.x, y: Math.max(o.y, 0.1), z: o.z, radius: o.radius, ...s };
-  const points: Prediction['points'] = [];
-  for (let i = 1; i <= 170; i++) {
-    const rung = fly(b, bells, 1 / 60);
-    if (i % 4 === 0 || rung >= 0) points.push({ x: b.x, y: b.y, z: b.z });
-    if (rung >= 0) return { points, bell: rung };
-    if ((b.vy < 0 && b.y < 0.05) || Math.hypot(b.x, b.z) > FAR_R) break;
-  }
-  return { points, bell: -1 };
-}
-
 function floater(id: number, type: EnemyType, x: number, z: number): EnemyState {
   return {
     id, type, x, y: 0, z, vx: 0, vy: 0, vz: 0, rotY: id * 1.7, tiltX: 0, tiltZ: 0,
@@ -192,7 +139,10 @@ export function makeBells(template: BellState): BellState[] {
 /** Fires to light before the finish. */
 export const FIRES = 6;
 /** How long a run survives with nothing in the air. */
-const CHAIN_GRACE_S = 1.2;
+const CHAIN_GRACE_S = 4;
+/** Seconds without a strike before a bell starts to cool, and how fast. */
+const COOL_AFTER_S = 3.5;
+const COOL_RATE = 0.014;
 
 const HOMES: ReadonlyArray<[EnemyType, number, number]> = [
   ['rammer', -1.25, -0.5],
@@ -216,7 +166,7 @@ export const MELT_S = 2.8;
 const BOILED_LEVEL = -0.42;
 
 export class LaunchSim {
-  readonly press: Press = { active: false, x: 0, z: 0, charge: 0, target: -1 };
+  readonly press: Press = { active: false, x: 0, z: 0, charge: 0, held: 0 };
   events: LaunchEvents = LaunchSim.noEvents();
   /** Rings close together, across all floaters. */
   chain = 0;
@@ -251,6 +201,13 @@ export class LaunchSim {
   level = 0;
   /** Floaters stay this close to the middle line, so a tall screen never loses one off its side. */
   halfWidth = 9;
+  /** Out of the bell and out of water: lightning has nothing to hold. */
+  private readonly dry = new Set<number>();
+  private readonly lastH = new Map<number, number>();
+  private readonly quiet = [0, 0, 0];
+  /** Where the big wave started. */
+  waveX = 0;
+  waveZ = 0;
   private readonly skipCount = new Map<number, number>();
   private readonly bellRest = new Map<number, number>();
   time = 0;
@@ -260,7 +217,7 @@ export class LaunchSim {
   }
 
   static noEvents(): LaunchEvents {
-    return { pressed: false, erupted: null, rings: [], splashes: [], skips: 0, knocks: 0, frozen: [], crack: 0, batted: [], melted: [], joined: [], wave: false };
+    return { pressed: false, erupted: null, rings: [], quenched: [], splashes: [], skips: 0, knocks: 0, frozen: [], crack: 0, batted: [], melted: [], wave: false };
   }
 
   /** Bells hung this round, melted or not. */
@@ -302,7 +259,10 @@ export class LaunchSim {
     this.skipCount.clear();
     this.bellRest.clear();
     this.inbound.clear();
-    Object.assign(this.press, { active: false, charge: 0, target: -1 });
+    this.dry.clear();
+    this.lastH.clear();
+    this.quiet.fill(0);
+    Object.assign(this.press, { active: false, charge: 0, held: 0 });
     this.field.clear();
   }
 
@@ -312,11 +272,15 @@ export class LaunchSim {
   }
 
   /** Let the stored ringing go: a circular wave sweeps out and throws up all it passes. */
-  release(): boolean {
+  release(x = 0, z = 0): boolean {
     if (!this.ready()) return false;
     this.fires = 0;
     this.waves++;
     this.waveR = 0.05;
+    const r = Math.hypot(x, z);
+    const k = r > 3.8 ? 3.8 / r : 1;
+    this.waveX = x * k;
+    this.waveZ = z * k;
     this.lifted.clear();
     this.releasing = true;
     return true;
@@ -339,26 +303,30 @@ export class LaunchSim {
 
   private sweep(dt: number): void {
     if (this.waveR === 0) return;
-    this.waveR += dt * 4.2;
+    this.waveR += dt * 4.6;
     const n = Math.max(8, Math.round(this.waveR * 9));
-    if (this.waveR < 4) {
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * Math.PI * 2;
-        this.field.injectRadialImpulse(Math.cos(a) * this.waveR, Math.sin(a) * this.waveR, 0.085, 0.55);
-      }
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const x = this.waveX + Math.cos(a) * this.waveR;
+      const z = this.waveZ + Math.sin(a) * this.waveR;
+      if (Math.hypot(x, z) < 4.2) this.field.injectRadialImpulse(x, z, 0.085, 0.55);
     }
     for (const e of this.state.enemies) {
-      if (this.links.includes(e.id) || this.lifted.has(e.id) || this.inbound.has(e.id) || Math.hypot(e.x, e.z) > this.waveR) continue;
+      const dx = e.x - this.waveX;
+      const dz = e.z - this.waveZ;
+      const d = Math.hypot(dx, dz);
+      if (this.links.includes(e.id) || this.lifted.has(e.id) || this.inbound.has(e.id) || d > this.waveR) continue;
       this.lifted.add(e.id);
       e.airborne = true;
       e.y = Math.max(e.y, 0.1);
-      // Different heights, so they come down one after another
+      this.dry.delete(e.id);
+      // Up at different heights, and away from where the wave began
       e.vy = 8.8 + ((e.id * 5) % 7) * 0.42;
-      e.vx = -e.x * 0.22;
-      e.vz = -e.z * 0.22 - 0.4;
+      e.vx = (d > 0.2 ? dx / d : 0) * 0.9 - e.x * 0.15;
+      e.vz = (d > 0.2 ? dz / d : 0) * 0.9 - e.z * 0.15 - 0.3;
       this.skipCount.set(e.id, 0);
     }
-    if (this.waveR > 5.2) this.waveR = 0;
+    if (this.waveR > 8.5) this.waveR = 0;
   }
 
   /** The bell a caught floater will be thrown at: a different one from last time, if there is one. */
@@ -377,8 +345,8 @@ export class LaunchSim {
     const { state, field, press } = this;
     const ev = (this.events = LaunchSim.noEvents());
     this.time += dt;
-    // A run lives for as long as something is in the air
-    if (this.inAir() > 0) this.chainLeft = CHAIN_GRACE_S;
+    // A run lives while something is in the air or a swell is building, and a little after
+    if (this.inAir() > 0 || press.active) this.chainLeft = CHAIN_GRACE_S;
     else if ((this.chainLeft -= dt) <= 0) this.chain = 0;
     ev.wave = this.releasing;
     this.releasing = false;
@@ -399,7 +367,7 @@ export class LaunchSim {
     if (input.down) {
       if (!press.active) {
         press.active = true;
-        press.charge = 0;
+        press.held = 0;
         this.aimLog.length = 0;
         ev.pressed = true;
       }
@@ -407,10 +375,11 @@ export class LaunchSim {
       if (this.aimLog.length > 6) this.aimLog.shift();
       press.x = x;
       press.z = z;
-      press.charge = Math.min(1, press.charge + dt / CHARGE_S);
-      press.target = this.nearest(x, z);
-      // The water sinks under your finger: you can see the energy going in
-      field.injectRadialImpulse(x, z, -0.034 - 0.022 * press.charge, 0.75 + 0.25 * press.charge);
+      press.held += dt;
+      press.charge = swellAt(press.held);
+      // Hold a mound of water up under the finger; dragging carries it along
+      const lack = 0.14 + 0.95 * press.charge - field.sampleHeight(x, z);
+      field.injectRadialImpulse(x, z, Math.max(-0.05, Math.min(0.09, lack * 0.16)), SWELL_R);
     } else if (press.active) {
       const steady = this.aimLog[0];
       if (steady) {
@@ -426,26 +395,17 @@ export class LaunchSim {
     field.step(dt, false);
   }
 
-  private nearest(x: number, z: number): number {
-    let id = -1;
-    let best = reach(this.press.charge);
-    for (const e of this.state.enemies) {
-      const d = Math.hypot(e.x - x, e.z - z);
-      if (d < best && e.y <= columnHeight(this.press.charge)) {
-        best = d;
-        id = e.id;
-      }
-    }
-    return id;
-  }
-
   inAir(): number {
     return this.state.enemies.reduce((n, e) => n + (e.airborne ? 1 : 0), 0);
   }
 
-  /** In the air and not already flying at a bell. */
+  isDry(id: number): boolean {
+    return this.dry.has(id);
+  }
+
+  /** In the air, still dripping, and not already flying at a bell. */
   tappable(e: EnemyState): boolean {
-    return e.airborne && e.y > 0.35 && !this.inbound.has(e.id) && !this.links.includes(e.id)
+    return e.airborne && e.y > 0.35 && !this.dry.has(e.id) && !this.inbound.has(e.id) && !this.links.includes(e.id)
       && !this.firing && this.links.length < MAX_LINK && this.bells().length > 0;
   }
 
@@ -493,53 +453,64 @@ export class LaunchSim {
     const hung = this.hung();
     let gone = 0;
     for (const b of hung) {
+      // Left alone, a bell gives its heat back
+      if (this.heat[b.id]! < 1 && (this.quiet[b.id]! += dt) > COOL_AFTER_S) this.heat[b.id] = Math.max(0, this.heat[b.id]! - COOL_RATE * dt);
+    }
+    for (const b of hung) {
       if (this.heat[b.id]! >= 1) this.melt[b.id] = Math.min(1, this.melt[b.id]! + dt / MELT_S);
       gone += this.melt[b.id]!;
     }
     this.level += ((gone / hung.length) * BOILED_LEVEL - this.level) * Math.min(1, dt * 1.2);
   }
 
-  /** The longer the run, the more things want to be in it. */
-  private invite(ev: LaunchEvents): void {
-    if (this.chain < 2) return;
-    const want = Math.min(3, 2 + Math.floor((this.chain - 2) / 4) + (this.round > 0 ? 1 : 0));
-    if (this.inAir() >= want) return;
-    let pick: EnemyState | undefined;
-    for (const e of this.state.enemies) {
-      if (e.airborne || e.id === this.press.target) continue;
-      if (!pick || Math.hypot(e.x, e.z) < Math.hypot(pick.x, pick.z)) pick = e;
-    }
-    if (!pick) return;
-    pick.airborne = true;
-    pick.y = Math.max(pick.y, 0.1);
-    pick.vx = -pick.x * 0.3;
-    pick.vz = -pick.z * 0.3 - 0.5;
-    pick.vy = 8.2;
-    this.field.injectRadialImpulse(pick.x, pick.z, 0.6, 0.8);
-    ev.joined.push({ x: pick.x, z: pick.z });
-  }
-
   private erupt(ev: LaunchEvents): void {
     const { press, state, field } = this;
+    const q = press.charge;
+    const crest = q > CREST;
     let hit = 0;
     for (const e of state.enemies) {
-      const s = shotFor(press, e, e.id === press.target ? this.bells() : []);
-      if (!s) continue;
+      const dx = e.x - press.x;
+      const dz = e.z - press.z;
+      const d = Math.hypot(dx, dz);
+      if (d > SWELL_R || e.y > 1.6 + q || this.inbound.has(e.id) || this.links.includes(e.id)) continue;
       hit++;
-      // A mid-air catch replaces the fall, it never fights it
-      e.vx = s.vx;
-      e.vy = s.vy;
-      e.vz = s.vz;
+      // On the crest they rise high and close together; off it they scatter low
+      const loose = (1 - q) * 3.2 + 0.25;
+      e.vy = 3.6 + 6 * q + (crest ? 0.7 : 0) - (d / SWELL_R) * 0.9;
+      e.vx = (d > 0.05 ? dx / d : 0) * loose - e.x * 0.12;
+      e.vz = (d > 0.05 ? dz / d : 0) * loose - e.z * 0.12 - 0.3;
       e.y = Math.max(e.y, 0.1);
       e.airborne = true;
-      e.hitFlash = 1;
+      e.hitFlash = crest ? 1 : 0.5;
+      this.dry.delete(e.id);
       this.skipCount.set(e.id, 0);
     }
-    field.injectRadialImpulse(press.x, press.z, 0.75 + 0.75 * press.charge, 0.6 + 0.3 * press.charge);
-    ev.erupted = { x: press.x, z: press.z, power: press.charge, hit };
+    // The mound collapses and throws a ring across the pool
+    field.injectRadialImpulse(press.x, press.z, 0.35 + 0.75 * q, 0.7 + 0.4 * q);
+    ev.erupted = { x: press.x, z: press.z, power: q, hit, crest };
     press.active = false;
     press.charge = 0;
-    press.target = -1;
+    press.held = 0;
+  }
+
+  /** The swell draws things in, afloat or falling. */
+  private gather(e: EnemyState, dt: number): void {
+    const { press } = this;
+    if (!press.active) return;
+    const dx = press.x - e.x;
+    const dz = press.z - e.z;
+    const d = Math.hypot(dx, dz);
+    if (d > GATHER_R || d < 0.05) return;
+    const k = Math.min(1, press.held / 0.3);
+    if (e.airborne) {
+      if (e.vy > 0 || e.y > 3.5 || this.inbound.has(e.id)) return;
+      e.vx += (dx * 2.2 - e.vx) * Math.min(1, dt * 5) * k;
+      e.vz += (dz * 2.2 - e.vz) * Math.min(1, dt * 5) * k;
+      return;
+    }
+    const want = Math.min(3.4, 0.9 + d * 2.2) * Math.min(1, d / 0.35);
+    e.vx += ((dx / d) * want - e.vx) * Math.min(1, dt * 7) * k;
+    e.vz += ((dz / d) * want - e.vz) * Math.min(1, dt * 7) * k;
   }
 
   private stepFloater(e: EnemyState, dt: number, ev: LaunchEvents): void {
@@ -548,24 +519,32 @@ export class LaunchSim {
     this.bellRest.set(e.id, Math.max(0, (this.bellRest.get(e.id) ?? 0) - dt));
     for (let m = 0; m < 3; m++) e.mineAngles[m] = (e.mineAngles[m] ?? 0) + (e.airborne ? 7 : 1.1) * dt;
 
+    this.gather(e, dt);
     if (!e.airborne) {
       const h = field.sampleHeight(e.x, e.z);
       const g = field.sampleGradient(e.x, e.z);
       e.y += (Math.max(h, -0.4) + this.level + 0.05 - e.y) * Math.min(1, dt * 14);
       e.tiltX = Math.max(-0.5, Math.min(0.5, g.dhdz * 0.7));
       e.tiltZ = Math.max(-0.5, Math.min(0.5, -g.dhdx * 0.7));
-      e.vx -= g.dhdx * 1.1 * dt;
-      e.vz -= g.dhdz * 1.1 * dt;
+      // Things slide down slopes, and every passing crest carries them the way it is going
+      const rise = (h - (this.lastH.get(e.id) ?? h)) / dt;
+      this.lastH.set(e.id, h);
+      const riding = this.press.active && Math.hypot(e.x - this.press.x, e.z - this.press.z) < SWELL_R + 0.4;
+      if (!riding) {
+        const push = Math.max(-1.5, Math.min(1.5, rise)) * WAVE_CARRY;
+        const cap = (v: number): number => Math.max(-9, Math.min(9, v));
+        e.vx += cap(-g.dhdx * (WAVE_SLIDE + push)) * dt;
+        e.vz += cap(-g.dhdz * (WAVE_SLIDE + push)) * dt;
+      }
       const r = Math.hypot(e.x, e.z);
       if (r > ARENA_R) {
         // The pool gently brings strays back within reach
-        const pull = Math.min(3.2, (r - ARENA_R) * 2.4 + 0.5) * dt;
+        const pull = Math.min(9, (r - ARENA_R) * 6 + 0.5) * dt;
         e.vx -= (e.x / r) * pull;
         e.vz -= (e.z / r) * pull;
       }
-      if (Math.abs(e.x) > this.halfWidth) e.vx -= Math.sign(e.x) * Math.min(3.2, (Math.abs(e.x) - this.halfWidth) * 3 + 0.4) * dt;
-      const aimed = this.press.active && shotFor(this.press, e) !== null;
-      const drag = Math.pow(aimed ? 0.8 : 0.965, dt * 60); // hold still while being aimed at
+      if (Math.abs(e.x) > this.halfWidth) e.vx -= Math.sign(e.x) * Math.min(9, (Math.abs(e.x) - this.halfWidth) * 8 + 0.4) * dt;
+      const drag = Math.pow(0.975, dt * 60);
       e.vx *= drag;
       e.vz *= drag;
       e.rotY += dt * 0.12;
@@ -632,6 +611,8 @@ export class LaunchSim {
         return;
       }
       e.airborne = false;
+      if (this.dry.delete(e.id)) ev.quenched.push({ x: e.x, z: e.z });
+      this.lastH.delete(e.id);
       this.inbound.delete(e.id);
       e.vy = 0;
       e.vx *= 0.35;
@@ -667,7 +648,7 @@ export class LaunchSim {
     // Bigger volleys hit hotter
     const n = this.volleyOf.get(e.id) ?? 1;
     this.volleyOf.delete(e.id);
-    this.heat[index] = Math.min(1, this.heat[index]! + (this.round === 0 ? 0.055 : 0.1) * (1 + 0.15 * (n - 1)));
+    this.heat[index] = Math.min(1, this.heat[index]! + (this.round === 0 ? 0.042 : 0.075) * (1 + 0.15 * (n - 1)));
     if (this.heat[index]! > 0.999) {
       this.heat[index] = 1;
       ev.melted.push(index);
@@ -675,6 +656,8 @@ export class LaunchSim {
       this.inbound.clear();
     }
     this.bellRest.set(e.id, 0.5);
+    this.dry.add(e.id);
+    this.quiet[index] = 0;
     bell.angVel = Math.min(5.5, 1.8 + speed * 0.35); // positive swings away from the pool
     bell.hitFlash = 1;
     ev.rings.push({ x: b.x, y: b.y, z: b.z, bell: index, id: e.id, chain: this.chain, speed });
@@ -684,7 +667,6 @@ export class LaunchSim {
     e.vz = (-bell.z / r) * 3.1;
     e.vy = 5.6;
     this.skipCount.set(e.id, 0);
-    this.invite(ev);
   }
 
   private collide(ev: LaunchEvents): void {
@@ -718,7 +700,7 @@ export class LaunchSim {
         b.vx -= k * nx;
         b.vy -= k * ny;
         b.vz -= k * nz;
-        if (rel < -2.2) {
+        if (rel < -2.2 && !this.press.active) {
           ev.knocks++;
           for (const o of [a, b]) {
             if (!o.airborne) {

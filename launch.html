@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>Launch</title>
-    <meta name="claude:search" content="A small 3D water toy. Hold a floating brass machine in a stone pool at sunset, let go, and the water throws it at a hanging bell. Tap things in the air to freeze them, link up to five with chain lightning, and they fire at the bell in turn. Every strike feeds the fires and heats the bell until it melts into the pool in a cloud of steam." />
+    <meta name="claude:search" content="A small 3D water toy. Hold the water in a stone pool to raise a swell under floating brass machines and let go to throw them up. Tap them in the air to freeze them, link up to five with chain lightning, and they fire at the bell in turn. They come back dry and need the water again. Every strike feeds the fires and heats the bell until it melts into the pool in a cloud of steam." />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body {
@@ -35,10 +35,10 @@
       .tap.late { border-color: #ff7a3c; }
       #best { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 50px); left: calc(env(safe-area-inset-left, 0px) + 18px); font-size: 15px; pointer-events: none; text-shadow: 0 1px 6px #0009; }
       #mark {
-        position: fixed; left: -48px; top: -48px; width: 96px; height: 96px; border: 5px solid #ffc04a; border-radius: 50%;
-        box-shadow: 0 0 22px #ffb03aa0, inset 0 0 22px #ffb03a70; pointer-events: none; opacity: 0;
+        position: fixed; left: -85px; top: -85px; width: 170px; height: 170px; box-sizing: border-box; border: 4px solid #dff1ff; border-radius: 50%; pointer-events: none; opacity: 0;
       }
-      #mark.on { opacity: 1; }
+      #mark.on { opacity: 0.75; }
+      #mark.crest { opacity: 1; border-color: #ffc04a; border-width: 8px; box-shadow: 0 0 30px #ffb03a, inset 0 0 30px #ffb03a90; }
       .tap.on { opacity: 0.95; }
       #pips { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 24px); left: calc(env(safe-area-inset-left, 0px) + 18px); display: flex; gap: 8px; pointer-events: none; }
       #pips i { width: 13px; height: 17px; border-radius: 50% 50% 50% 50% / 70% 70% 32% 32%; background: #0d1430a0; box-shadow: 0 0 0 1.5px #ffe9c8b0; transition: background 0.3s, box-shadow 0.3s; }
@@ -59,7 +59,7 @@
     <div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div>
     <div id="mark"></div>
     <div id="call"><i></i></div>
-    <div id="hint">Hold one of them, then let go</div>
+    <div id="hint">Hold the water to raise a swell</div>
     <div id="best"></div>
     <div id="pips" aria-hidden="true"></div>
     <div id="streak" aria-live="polite"></div>

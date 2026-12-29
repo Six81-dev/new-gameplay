@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FIRES, LaunchSim, makeBells, predict, shotFor } from '../launch/launchSim';
+import { CREST, FIRES, LaunchSim, makeBells, swellAt } from '../launch/launchSim';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 
 const DT = 1 / 60;
@@ -15,98 +15,109 @@ function toy(round = 0) {
   return { state, sim, go };
 }
 
-/** Press `off` metres from floater n, `deg` away from the exact line behind it, then release. */
-function shoot(n: number, off: number, deg: number, hold: number) {
-  const { state, sim, go } = toy();
-  const e = state.enemies[n]!;
-  const a = Math.atan2(-6.1 - e.z, -e.x) + Math.PI + (deg * Math.PI) / 180;
-  const px = e.x + Math.cos(a) * off;
-  const pz = e.z + Math.sin(a) * off;
-  let rang = false;
-  let promised = false;
-  let top = 0;
-  for (let t = 0; t < 2.6 && !rang; t += DT) {
-    const down = t < hold;
-    if (down && sim.press.active) {
-      const s = shotFor(sim.press, e, sim.bells());
-      promised = !!s && predict(e, s, sim.bells()).bell >= 0;
-    }
-    go(down, px, pz);
-    rang = sim.events.rings.some((r) => r.id === e.id);
-    top = Math.max(top, e.y);
-  }
-  return { rang, promised, top };
-}
-
 describe('Launch toy', () => {
-  it('makes a roughly aimed, held throw work and a sideways or short one miss', () => {
-    let good = 0;
-    let all = 0;
-    let bad = 0;
-    for (let n = 0; n < 4; n++) {
-      for (const off of [0.45, 0.7, 1.0]) {
-        for (const deg of [-14, 0, 14]) { all++; good += shoot(n, off, deg, 0.8).rang ? 1 : 0; }
-        bad += shoot(n, off, 75, 0.8).rang ? 1 : 0;
-        bad += shoot(n, off, 180, 0.8).rang ? 1 : 0;
-        bad += shoot(n, off, 0, 0.1).rang ? 1 : 0;
-      }
-    }
-    console.log('good', good, 'of', all, 'bad', bad);
-    expect(good / all).toBeGreaterThan(0.6);
-    expect(bad).toBe(0);
-  }, 60_000);
-
-  it('only shows a golden arc when the throw really rings', () => {
-    let wrong = 0;
-    let n = 0;
-    for (const off of [0.3, 0.6, 0.9]) for (const deg of [0, 20, 40]) for (const hold of [0.4, 0.6, 0.8]) {
-      const r = shoot(0, off, deg, hold);
-      n++;
-      if (r.rang !== r.promised) wrong++;
-    }
-    console.log('arc wrong', wrong, 'of', n);
-    expect(wrong / n).toBeLessThan(0.12);
-  }, 60_000);
-
-  /** Someone tapping the most urgent thing they can see, `gap` seconds between taps, missing some. */
-  function juggle(round: number, gap: number, miss: number, seconds = 60) {
+  /** Someone playing the whole loop, with sloppy timing. `skill` 0..1. */
+  function play(round: number, skill: number, seconds = 90) {
     const { state, sim, go } = toy(round);
-    let seed = 7;
+    let seed = 11;
     const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    const e0 = state.enemies[0]!;
-    Object.assign(e0, { airborne: true, y: 3, vy: 2 });
+    let hold = 0;
     let wait = 0;
+    let px = 0;
+    let pz = 0;
+    let t = 0;
     let best = 0;
-    let most = 0;
-    let runs = 0;
-    let end = 0;
-    const seen = new Set<number>();
-    for (let t = 0; t < seconds; t += DT) {
+    let swells = 0;
+    let thrown = 0;
+    let volleys = 0;
+    let shots = 0;
+    let far = 0;
+    for (; t < seconds && !sim.done(); t += DT) {
       wait -= DT;
       let tap: number | undefined;
-      const c = state.enemies.filter((e) => sim.tappable(e) && e.vy < 1).sort((a, b) => a.y - b.y)[0];
-      if (wait <= 0 && c) {
-        wait = gap * (0.8 + rnd() * 0.5);
-        if (rnd() > miss) tap = c.id;
+      const wet = state.enemies.filter((e) => sim.tappable(e) && e.vy < 5);
+      if (hold > 0) hold -= DT;
+      else if (wet.length > 0) {
+        if (wait <= 0) { wait = 0.22 + (1 - skill) * 0.35; if (rnd() < 0.7 + 0.3 * skill) tap = wet.sort((a, b) => a.y - b.y)[0]!.id; }
+      } else if (sim.links.length === 0 && wait < -0.3) {
+        const f = state.enemies.filter((e) => !e.airborne);
+        if (f.length > 0) {
+          // Press where the most of them are
+          const c = f.map((a) => ({ a, n: f.filter((b) => Math.hypot(a.x - b.x, a.z - b.z) < 2.4) })).sort((p, q) => q.n.length - p.n.length)[0]!.n;
+          px = c.reduce((s, e) => s + e.x, 0) / c.length;
+          pz = c.reduce((s, e) => s + e.z, 0) / c.length;
+          if (sim.ready()) sim.release(px, pz);
+          else hold = 0.85 + (rnd() - 0.5) * (1 - skill) * 0.8;
+          wait = 0.5;
+          swells++;
+        }
       }
-      const before = sim.chain;
-      go(false, 0, 0, tap);
-      for (const r of sim.events.rings) seen.add(r.bell);
-      if (before > 0 && sim.chain === 0) { runs++; end ||= t; if (sim.inAir() === 0) break; }
+      go(hold > 0, px, pz, tap);
+      const ev = sim.events;
+      if (ev.erupted) thrown += ev.erupted.hit;
+      if (ev.crack) { volleys++; shots += ev.crack; }
       best = Math.max(best, sim.chain);
-      most = Math.max(most, sim.inAir());
+      for (const e of state.enemies) far = Math.max(far, e.airborne ? 0 : Math.hypot(e.x, e.z));
     }
-    return { best, most, runs, end, fires: sim.fires, seen: seen.size };
+    return { round, skill, t: Math.round(t), melted: sim.done(), best, swells, perSwell: +(thrown / swells).toFixed(1), perVolley: +(shots / volleys).toFixed(1), far: +far.toFixed(1), heat: sim.heat.map((h) => +h.toFixed(2)) };
   }
 
-  it('turns a run of taps into a growing juggle', () => {
-    const table = [[0, 0.35, 0.1], [0, 0.5, 0.2], [0, 0.8, 0.3], [1, 0.35, 0.1], [1, 0.6, 0.25]].map(([r, g, x]) => ({ r, g, x, ...juggle(r!, g!, x!) }));
-    console.log(table.map((t) => JSON.stringify(t)).join('\n'));
-    expect(table[0]!.best).toBeGreaterThan(8);
-    expect(table[0]!.most).toBeGreaterThanOrEqual(3);
-    expect(table[0]!.fires).toBe(FIRES);
-    expect(table[3]!.seen).toBeGreaterThan(1);
-  }, 60_000);
+  it('can be played round the whole loop, better the better you are', () => {
+    const rows = [[0, 0.2], [0, 0.6], [0, 1], [1, 0.6], [1, 1]].map(([r, k]) => play(r!, k!));
+    console.log(rows.map((r) => JSON.stringify(r)).join('\n'));
+    expect(rows[1]!.melted).toBe(true);
+    expect(rows[2]!.perVolley).toBeGreaterThan(2);
+    expect(rows[2]!.t).toBeLessThanOrEqual(rows[0]!.t);
+  }, 90_000);
+
+  it('raises a real mound that gathers things and throws them together', () => {
+    const lift = (hold: number) => {
+      const { state, sim, go } = toy();
+      const start = state.enemies.map((e) => Math.hypot(e.x, e.z + 0.2));
+      let h = 0;
+      for (let i = 0; i < hold * 60; i++) { go(true, 0, -0.2); h = Math.max(h, getWaveField(state).sampleHeight(0, -0.2)); }
+      const near = state.enemies.map((e) => Math.hypot(e.x, e.z + 0.2));
+      go(false, 0, -0.2);
+      const hit = sim.events.erupted!.hit;
+      let top = 0;
+      for (let i = 0; i < 80; i++) { go(false); top = Math.max(top, ...state.enemies.map((e) => e.y)); }
+      return { h, closer: near.filter((d, i) => d < start[i]! - 0.1 || d < 0.8).length, hit, top };
+    };
+    const good = lift(0.85);
+    const early = lift(0.3);
+    console.log('swell', JSON.stringify(good), JSON.stringify(early));
+    expect(good.h).toBeGreaterThan(0.45);
+    expect(good.hit).toBeGreaterThanOrEqual(3);
+    expect(good.top).toBeGreaterThan(early.top + 1.5);
+    expect(swellAt(0.85)).toBeGreaterThan(CREST);
+    expect(swellAt(1.45)).toBeLessThan(CREST);
+  });
+
+  it('carries floating things along with passing waves', () => {
+    const { state, sim, go } = toy();
+    void sim;
+    const e = state.enemies[0]!;
+    state.enemies.splice(1);
+    Object.assign(e, { x: 1.2, z: 0, vx: 0, vz: 0 });
+    getWaveField(state).injectRadialImpulse(-0.6, 0, 1.1, 0.9);
+    let far = 0;
+    for (let i = 0; i < 90; i++) { go(false); far = Math.max(far, e.x); }
+    console.log('carried', far - 1.2);
+    expect(far - 1.2).toBeGreaterThan(0.3);
+  });
+
+  it('needs water before lightning will hold something again', () => {
+    const { state, sim, go } = toy();
+    const e = state.enemies[0]!;
+    Object.assign(e, { airborne: true, y: 3, vy: 2 });
+    go(false, 0, 0, 1);
+    let i = 0;
+    while (sim.events.rings.length === 0 && i++ < 200) go(false);
+    expect(e.airborne && sim.isDry(1)).toBe(true);
+    expect(sim.tappable(e)).toBe(false);
+    while (e.airborne && i++ < 600) go(false);
+    expect(sim.isDry(1)).toBe(false);
+  });
 
   it('shakes harder with every ring, then one wave throws everything up', () => {
     const { state, sim, go } = toy();
@@ -175,27 +186,17 @@ describe('Launch toy', () => {
     expect(rang).toBe(true);
   });
 
-  it('heats the bell with every strike until it melts and boils the pool down', () => {
+  it('lets a neglected bell cool, and boils the pool down once it melts', () => {
     const { state, sim, go } = toy();
-    let strikes = 0;
-    let last = 0;
-    let melted = 0;
-    const e = state.enemies[0]!;
-    Object.assign(e, { airborne: true, y: 3, vy: 2 });
-    for (let i = 0; i < 60 * 90 && !sim.done(); i++) {
-      const c = state.enemies.find((o) => sim.tappable(o) && o.vy < 0);
-      go(false, 0, 0, c?.id);
-      strikes += sim.events.rings.length;
-      melted += sim.events.melted.length;
-      expect(sim.heat[0]!).toBeGreaterThanOrEqual(last);
-      last = sim.heat[0]!;
-    }
-    console.log('strikes to melt', strikes);
-    expect(melted).toBe(1);
-    expect(strikes).toBeGreaterThan(9);
-    expect(strikes).toBeLessThan(20);
-    expect(sim.bells().length).toBe(0);
-    for (let i = 0; i < 240; i++) go(false, 0, 0, 1);
+    sim.heat[0] = 0.5;
+    for (let i = 0; i < 60 * 10; i++) go(false);
+    expect(sim.heat[0]!).toBeLessThan(0.45);
+    expect(sim.heat[0]!).toBeGreaterThan(0.3);
+    sim.heat[0] = 0.99;
+    Object.assign(state.enemies[0]!, { airborne: true, y: 3, vy: 2 });
+    go(false, 0, 0, 1);
+    for (let i = 0; i < 60 * 8; i++) go(false);
+    expect(sim.done()).toBe(true);
     expect(sim.level).toBeLessThan(-0.3);
     sim.reset(1);
     expect(sim.level).toBe(0);

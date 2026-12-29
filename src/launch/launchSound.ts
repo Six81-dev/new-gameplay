@@ -203,9 +203,9 @@ export class LaunchSound {
     this.burst(6000, 1800, 0.08, 0.05, 0.3);
   }
 
-  /** You are lined up: a light tap of the bell's own note. */
-  align(chain: number): void {
-    const f = NOTES[Math.min(NOTES.length - 1, chain)]! * 2;
+  /** The swell is at its crest: a light tap to let go on. */
+  align(): void {
+    const f = NOTES[5]!;
     this.tone(f, f, 0.05, 0.16, 0, 0.3);
   }
 
