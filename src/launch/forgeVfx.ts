@@ -178,7 +178,7 @@ export class HotBell {
         sh.vertexShader = `uniform float uMelt;\n${sh.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
           float an = atan(transformed.z, transformed.x);
           float drip = 0.5 + 0.28 * sin(an * 5.0) + 0.22 * sin(an * 9.0 + 1.7);
-          float low = smoothstep(0.05, -0.8, transformed.y);
+          float low = 1.0 - smoothstep(-0.8, 0.05, transformed.y);
           transformed.y -= uMelt * low * (0.15 + drip * drip * 1.15);
           transformed.xz *= 1.0 - uMelt * (0.35 + 0.3 * low);`);
       };
@@ -313,8 +313,8 @@ export class Steam {
           float r = length(vUv) * 2.0;
           vec2 p = vUv * 3.4 + floor(vSeed * 7.0);
           float cloud = n(p) * 0.6 + n(p * 2.3) * 0.4;
-          float al = smoothstep(1.0, 0.15, r + (cloud - 0.5) * 0.7) * vA;
-          if (al < 0.004) discard;
+          float al = clamp((1.0 - smoothstep(0.15, 1.0, r + (cloud - 0.5) * 0.7)) * vA, 0.0, 1.0);
+          if (!(al > 0.004)) discard;
           vec3 c = uTint * (0.72 + 0.4 * cloud) + vec3(1.5, 0.42, 0.1) * uHot * exp(-max(vY, 0.0) * 1.1);
           gl_FragColor = vec4(c, al);
         }`,

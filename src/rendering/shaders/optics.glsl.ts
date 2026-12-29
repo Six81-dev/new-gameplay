@@ -59,7 +59,7 @@ void main() {
   // Soft cylindrical Fresnel edge falloff — zero hard cone silhouette
   float edge = pow(abs(dot(N, V)), 2.4);
   // Fade gracefully near top oculus rim and down onto water plane
-  float vert = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
+  float vert = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.65, 1.0, vUv.y));
   // Subtle drifting atmospheric dust streaks
   float drift = 0.72 + 0.28 * noise2(vec2(cos(vUv.x * 6.28318), sin(vUv.x * 6.28318)) * 2.2 + vec2(uTime * 0.04, vUv.y * 2.5 - uTime * 0.06));
   float alpha = edge * vert * drift * uOpacity;
