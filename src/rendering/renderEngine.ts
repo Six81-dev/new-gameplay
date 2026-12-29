@@ -104,6 +104,8 @@ export interface EngineStaging {
   /** Sets position, orientation and fov. */
   pose?: (camera: THREE.PerspectiveCamera, aspect: number) => void;
   sky?: { clouds: number };
+  /** Per-brazier strength 0..1, read every frame. */
+  fires?: () => readonly number[];
 }
 
 interface MoodWaterPalette {
@@ -1084,6 +1086,16 @@ export function createRenderEngine(canvas: HTMLCanvasElement, staging: EngineSta
 
       // Update world geometry & VFX pools
       observatory.update(time, currentMood);
+      if (staging.fires) {
+        staging.fires().forEach((f, i) => {
+          const flame = observatory!.brazierFlames[i];
+          const light = observatory!.brazierLights[i];
+          if (!flame || !light) return;
+          flame.visible = f > 0.02;
+          flame.scale.multiplyScalar(f);
+          light.intensity *= f;
+        });
+      }
       mechanisms.updateFromSim(state, time, dt);
       // The aiming stylus means nothing in a close-up and tends to block the subject
       mechanisms.stylusGroup.visible = actionShots.getWeight() < 0.35;

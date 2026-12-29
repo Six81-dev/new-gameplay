@@ -149,11 +149,34 @@ export class LaunchSound {
     if (hit > 0) this.tone(210 * v, 150, 0.28, 0.12, 0.012, 0.2, 'triangle');
   }
 
-  ring(streak: number, speed: number): void {
-    const f = NOTES[Math.min(NOTES.length - 1, streak - 1)]!;
+  ring(chain: number, speed: number): void {
+    const f = NOTES[Math.min(NOTES.length - 1, chain - 1)]!;
     const level = 0.34 + Math.min(0.2, speed * 0.015);
     for (const [ratio, amp, decay] of PARTIALS) this.tone(f * ratio, f * ratio, amp * level, decay, 0, 0.55);
     this.burst(6000, 1800, 0.08, 0.05, 0.3);
+  }
+
+  /** You are lined up: a light tap of the bell's own note. */
+  align(chain: number): void {
+    const f = NOTES[Math.min(NOTES.length - 1, chain)]! * 2;
+    this.tone(f, f, 0.05, 0.16, 0, 0.3);
+  }
+
+  catch(): void {
+    this.tone(240, 520, 0.2, 0.2);
+    this.burst(900, 2600, 0.12, 0.25);
+  }
+
+  fire(): void {
+    this.burst(500, 1500, 0.2, 0.5, 0.35);
+  }
+
+  finale(): void {
+    this.tone(70, 36, 0.7, 1.1);
+    this.burst(5200, 300, 0.4, 1.5, 0.5);
+    [0, 2, 3, 5, 7, 8].forEach((n, i) => {
+      for (const [ratio, amp, decay] of PARTIALS) this.tone(NOTES[n]! * ratio, NOTES[n]! * ratio, amp * 0.3, decay, 0.25 + i * 0.19, 0.6);
+    });
   }
 
   splash(size: number): void {

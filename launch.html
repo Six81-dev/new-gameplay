@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>Launch</title>
-    <meta name="claude:search" content="A small 3D water toy. Hold a finger on a stone pool at sunset, let go, and the water throws floating brass machines at a hanging bell. No score or levels, just throwing, catching and ringing." />
+    <meta name="claude:search" content="A small 3D water toy. Hold a floating brass machine in a stone pool at sunset, let go, and the water throws it at a hanging bell. Tap things in the air to catch and throw them again. Every ring lights a fire, and six fires set off a finale." />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body {
@@ -23,6 +23,21 @@
         font-size: 30px; font-weight: 700; color: #ffd9a0; text-shadow: 0 2px 16px #000b; transition: opacity 0.25s, transform 0.25s;
       }
       #streak.on { opacity: 1; transform: translate(-50%, -60%) scale(1); }
+      #tap {
+        position: fixed; left: -44px; top: -44px; width: 88px; height: 88px; border: 3px solid #ffd9a0; border-radius: 50%;
+        pointer-events: none; opacity: 0; transition: opacity 0.12s;
+      }
+      #mark {
+        position: fixed; left: -48px; top: -48px; width: 96px; height: 96px; border: 5px solid #ffc04a; border-radius: 50%;
+        box-shadow: 0 0 22px #ffb03aa0, inset 0 0 22px #ffb03a70; pointer-events: none; opacity: 0;
+      }
+      #mark.on { opacity: 1; }
+      #tap.on { opacity: 0.95; }
+      #pips { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 24px); left: calc(env(safe-area-inset-left, 0px) + 18px); display: flex; gap: 8px; pointer-events: none; }
+      #pips i { width: 13px; height: 17px; border-radius: 50% 50% 50% 50% / 68% 68% 34% 34%; background: #0d1430a0; box-shadow: 0 0 0 1.5px #ffe9c8b0; transition: background 0.3s, box-shadow 0.3s; }
+      #pips i.lit { background: #ffb347; box-shadow: 0 0 12px #ff9a3c; }
+      #flash { position: fixed; inset: 0; background: #fff3de; opacity: 0; pointer-events: none; transition: opacity 0.7s; }
+      #flash.on { opacity: 1; transition: opacity 0.25s; }
       nav { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); right: calc(env(safe-area-inset-right, 0px) + 10px); display: flex; gap: 8px; }
       button {
         min-height: 44px; padding: 0 14px; border: 0; border-radius: 22px; background: #0d143080; color: inherit; font: inherit; font-size: 15px;
@@ -34,12 +49,16 @@
   </head>
   <body>
     <canvas id="c" aria-label="A stone pool at sunset with floating brass machines and a bell"></canvas>
-    <div id="hint">Hold the water next to something, then let go</div>
+    <div id="tap"></div>
+    <div id="mark"></div>
+    <div id="hint">Hold one of them, then let go</div>
+    <div id="pips" aria-hidden="true"></div>
     <div id="streak" aria-live="polite"></div>
     <nav>
       <button id="mute" type="button" aria-pressed="false">Sound on</button>
       <button id="reset" type="button">Reset</button>
     </nav>
+    <div id="flash"></div>
     <div id="veil">Filling the pool…</div>
     <script type="module" src="/src/launch/main.ts"></script>
   </body>

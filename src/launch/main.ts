@@ -8,11 +8,13 @@ import { createRenderEngine } from '../rendering/renderEngine';
 import { RenderInterpolator } from '../rendering/renderInterpolator';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 import { WORLD_CONSTANTS } from '../sim/types';
-import { GRAVITY, LaunchSim, makeBell, shotFor } from './launchSim';
+import { FIRES, LaunchSim, makeBells, predict, shotAtBell, shotFor, type Shot } from './launchSim';
 import { LaunchSound } from './launchSound';
 
 const DT = WORLD_CONSTANTS.FIXED_DT;
-const DOTS = 26;
+const DOTS = 200;
+/** Your fingertip hides the spot it touches, so the push comes from just this side of it. */
+const FINGER_LEAD = 0.45;
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const hint = document.getElementById('hint')!;
@@ -20,6 +22,11 @@ const streakEl = document.getElementById('streak')!;
 const muteBtn = document.getElementById('mute') as HTMLButtonElement;
 const resetBtn = document.getElementById('reset') as HTMLButtonElement;
 const veil = document.getElementById('veil')!;
+const flash = document.getElementById('flash')!;
+const tapEl = document.getElementById('tap')!;
+const markEl = document.getElementById('mark')!;
+const pips = document.getElementById('pips')!;
+pips.innerHTML = '<i></i>'.repeat(FIRES);
 
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -44,34 +51,62 @@ function pose(camera: THREE.PerspectiveCamera, aspect: number): void {
 }
 
 // ---- things this toy has no use for
-const HIDE = /^(RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon|DiegeticTriadShockwave)/;
+const HIDE = /^(RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon)/;
 
-const dotGeo = new THREE.SphereGeometry(0.085, 12, 10);
-const dotMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.1, 1.6), transparent: true, opacity: 1, depthWrite: false });
-const dots = new THREE.InstancedMesh(dotGeo, dotMat, DOTS * 4);
+const dotMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.085, 12, 10), dotMat, DOTS);
 dots.frustumCulled = false;
 dots.count = 0;
+const GOLD = new THREE.Color(3.4, 1.9, 0.45);
+const PLAIN = new THREE.Color(0.95, 1.0, 1.1);
+
+// ---- each finished round moves the evening on
+const SKIES = [
+  { dir: [-0.62, 0.42, -0.66], key: '#ffb070', power: 4.6, fill: '#7f9fe0', fillPower: 0.95, top: '#1d3a78', horizon: '#ff9a5c', fog: '#c98a6a', exposure: 1.16, clouds: 0.75 },
+  { dir: [0.5, 0.66, -0.56], key: '#b4c8ff', power: 3.4, fill: '#4c6cc0', fillPower: 0.8, top: '#050b24', horizon: '#35508f', fog: '#22325c', exposure: 1.3, clouds: 0.45 },
+  { dir: [0.66, 0.4, -0.64], key: '#ffd2b0', power: 4.8, fill: '#a8c4ee', fillPower: 1.0, top: '#4f83c8', horizon: '#ffc0ac', fog: '#e0b4a8', exposure: 1.08, clouds: 0.6 },
+] as const;
+const sky = { clouds: SKIES[0].clouds as number };
+let round = 0;
+
+// Brazier order: the pair beside the bell first, then outwards
+const FIRE_ORDER = [2, 3, 1, 4, 0, 5];
+const FIRE_DEG = [-112, -50, -17, 17, 50, 112];
+const flames = [0, 0, 0, 0, 0, 0];
+const sideBells: THREE.Object3D[] = [];
 
 const engine = createRenderEngine(canvas, {
   pose,
-  sky: { clouds: 0.75 },
+  sky,
+  fires: () => flames,
   tweakMood(rig) {
-    // Last light: sun low behind the bell, warm horizon under a deep blue sky
-    rig.keyDirection.set(-0.62, 0.42, -0.66).normalize();
-    rig.keyColor.set('#ffb070');
-    rig.keyIntensity = 4.6;
-    rig.fillColor.set('#7f9fe0');
-    rig.fillIntensity = 0.95;
-    rig.skyTopColor.set('#1d3a78');
-    rig.skyHorizonColor.set('#ff9a5c');
-    rig.fogColor.set('#c98a6a');
+    const k = SKIES[round % SKIES.length]!;
+    sky.clouds = k.clouds;
+    rig.keyDirection.set(k.dir[0], k.dir[1], k.dir[2]).normalize();
+    rig.keyColor.set(k.key);
+    rig.keyIntensity = k.power;
+    rig.fillColor.set(k.fill);
+    rig.fillIntensity = k.fillPower;
+    rig.skyTopColor.set(k.top);
+    rig.skyHorizonColor.set(k.horizon);
+    rig.fogColor.set(k.fog);
     rig.fogDensity = 0.007;
-    rig.exposure = 1.16;
+    rig.exposure = k.exposure;
   },
   dress({ opaqueScene, waterVfxScene }) {
     const drop: THREE.Object3D[] = [];
     for (const scene of [opaqueScene, waterVfxScene]) scene.traverse((o) => { if (HIDE.test(o.name)) drop.push(o); });
     for (const o of drop) o.removeFromParent();
+    opaqueScene.traverse((o) => {
+      if (/^BellAnchor_[12]_/.test(o.name)) sideBells.push(o);
+      const b = /^PerimeterBrazier_(\d)$/.exec(o.name);
+      if (b) {
+        const a = (FIRE_DEG[Number(b[1])]! * Math.PI) / 180;
+        o.position.x = Math.sin(a) * 7.2;
+        o.position.z = -Math.cos(a) * 7.2;
+      }
+    });
+    for (const o of sideBells) o.visible = false;
     waterVfxScene.add(dots);
   },
 });
@@ -80,20 +115,38 @@ const state = createInitialSimState('trials', 1);
 state.phase = 'playing';
 state.mood = 'twilight';
 state.onboarding.active = false;
-state.bells = [makeBell(state.bells[0]!)];
+state.bells = makeBells(state.bells[0]!);
 const sim = new LaunchSim(state, getWaveField(state));
 const sound = new LaunchSound();
 const interp = new RenderInterpolator(WORLD_CONSTANTS.GRID_SIZE * WORLD_CONSTANTS.GRID_SIZE);
 
 // ---- one finger, or the mouse
-const pointer = { id: -1, down: false, sx: 0, sy: 0, x: 0, z: 0 };
+const pointer = { id: -1, down: false, sx: 0, sy: 0, x: 0, z: 0, catchId: undefined as number | undefined };
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const hitAt = new THREE.Vector3();
+/** Aim at the height where floaters are seen, not the water behind them. */
+const touchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.28);
+
+/** The flying thing under (or near) a fingertip. */
+function flyingAt(sx: number, sy: number): number | undefined {
+  let best = Math.max(66, Math.min(window.innerWidth, window.innerHeight) * 0.17);
+  let id: number | undefined;
+  for (const e of state.enemies) {
+    if (!e.airborne || e.y < 0.5) continue;
+    const p = engine.projectWorldToScreen(e.x, e.y, e.z);
+    const d = Math.hypot(p.x - sx, p.y - sy);
+    if (p.visible && d < best) { best = d; id = e.id; }
+  }
+  return id;
+}
 
 function track(e: PointerEvent): void {
   pointer.sx = e.clientX;
   pointer.sy = e.clientY;
 }
 canvas.addEventListener('pointerdown', (e) => {
-  if (pointer.down || e.button > 0) return;
+  if (pointer.down || e.button > 0 || finale > 0) return;
   e.preventDefault();
   sound.unlock();
   try {
@@ -105,6 +158,7 @@ canvas.addEventListener('pointerdown', (e) => {
   pointer.down = true;
   cam.intro = Math.min(cam.intro, 0.35);
   track(e);
+  pointer.catchId = flyingAt(e.clientX, e.clientY);
 });
 canvas.addEventListener('pointermove', (e) => { if (e.pointerId === pointer.id) track(e); });
 const release = (e: PointerEvent): void => {
@@ -122,7 +176,8 @@ muteBtn.addEventListener('click', () => {
   muteBtn.setAttribute('aria-pressed', String(sound.muted));
 });
 resetBtn.addEventListener('click', () => {
-  sim.reset();
+  sim.reset(round);
+  finale = 0;
   interp.reset();
   engine.clearVfx();
 });
@@ -132,13 +187,24 @@ document.addEventListener('visibilitychange', () => {
   pointer.id = -1;
 });
 
-// ---- two lines of help, then silence
+// ---- one line of help at a time, each shown only until it has been done
+const LESSONS = [
+  'Hold one of them, then let go',
+  'A gold arc means it will hit the bell',
+  'Tap it in the air to catch it',
+  'Light all six fires',
+];
 let lesson = 0;
-function teach(next: number): void {
-  if (next <= lesson) return;
-  lesson = next;
-  hint.textContent = lesson === 1 ? 'Now press the near side of one to throw it at the bell' : '';
-  hint.classList.toggle('gone', lesson >= 2);
+let lessonFor = Infinity;
+function say(text: string, seconds = Infinity): void {
+  hint.textContent = text;
+  hint.classList.toggle('gone', text === '');
+  lessonFor = seconds;
+}
+function learned(step: number): void {
+  if (step !== lesson) return;
+  lesson++;
+  say(LESSONS[lesson] ?? '', lesson === 3 ? 6 : Infinity);
 }
 
 let resizeNeeded = true;
@@ -148,29 +214,110 @@ window.visualViewport?.addEventListener('resize', () => { resizeNeeded = true; }
 let slow = 1;
 let slowFor = 0;
 let streakFor = 0;
+let finale = 0;
+let wait = 0;
+let nextBurst = 0;
+let aimedBell = -1;
+let lastRung = -1;
 const m = new THREE.Matrix4();
 
 function drawAim(): void {
   let n = 0;
+  const dot = (x: number, y: number, z: number, size: number, c: THREE.Color): void => {
+    if (n >= DOTS) return;
+    m.makeScale(size, size, size).setPosition(x, y, z);
+    dots.setMatrixAt(n, m);
+    dots.setColorAt(n++, c);
+  };
+  const bells = sim.bells();
+  let onto = -1;
   if (sim.press.active) {
-    const bell = state.bells[0]!;
     for (const e of state.enemies) {
-      const s = shotFor(sim.press, e);
+      const main = e.id === sim.press.target;
+      const held = e.id === sim.press.caught;
+      const s: Shot | null = held ? shotAtBell(e, bells[sim.nextBell(e)]!) : shotFor(sim.press, e, main ? bells : []);
       if (!s) continue;
-      const y0 = Math.max(e.y, 0.1);
-      for (let i = 1; i <= DOTS; i++) {
-        const t = i * 0.062;
-        const y = y0 + s.vy * t - 0.5 * GRAVITY * t * t;
-        const z = e.z + s.vz * t;
-        if (y < 0.05 || z < bell.z - 0.2) break;
-        const k = 1.15 - (i / DOTS) * 0.75;
-        m.makeScale(k, k, k).setPosition(e.x + s.vx * t, y, z);
-        dots.setMatrixAt(n++, m);
+      const path = predict(e, s, bells);
+      if (main) {
+        onto = path.bell;
+        const c = onto >= 0 ? GOLD : PLAIN;
+        path.points.forEach((p, i) => dot(p.x, p.y, p.z, (onto >= 0 ? 1.25 : 0.85) * (1 - (i / path.points.length) * 0.35), c));
+      } else {
+        // Others caught in the blast only get a short stub, so there is one clear arc to read
+        for (const p of path.points.slice(0, 4)) dot(p.x, p.y, p.z, 0.5, PLAIN);
       }
     }
   }
+  if (onto !== aimedBell) {
+    aimedBell = onto;
+    if (onto >= 0) sound.align(sim.chain);
+  }
+  state.bells.forEach((b, i) => { b.nextInTriad = i === onto; });
+  const target = state.bells[onto];
+  markEl.classList.toggle('on', target !== undefined);
+  if (target) {
+    const p = engine.projectWorldToScreen(target.x, target.y - 1.45, target.z);
+    markEl.style.transform = `translate(${p.x}px, ${p.y}px)`;
+  }
   dots.count = n;
   dots.instanceMatrix.needsUpdate = true;
+  if (dots.instanceColor) dots.instanceColor.needsUpdate = true;
+}
+
+function sparks(x: number, y: number, z: number, power = 1.4): void {
+  for (const d of [-1, 0, 1]) {
+    state.events.sparkBursts.push({ x: x + d * 0.2, y, z, dirX: d * 0.8, dirY: 0.6, dirZ: 0.9, intensity: power, bellDegree: 'I' });
+  }
+}
+
+/** All six fires lit: everything goes up, then the evening moves on. */
+function runFinale(real: number): void {
+  if (finale === 0) {
+    if (sim.fires < FIRES) return;
+    if ((wait += real) < 1.0) return;
+    wait = 0;
+    finale = 0.0001;
+    pointer.down = false;
+    say('');
+    sim.finale();
+    sound.finale();
+    nextBurst = 0;
+    return;
+  }
+  const before = finale;
+  finale += real;
+  if (finale < 3.3 && finale > nextBurst) {
+    nextBurst = finale + 0.16;
+    const k = Math.floor(finale / 0.16);
+    const a = k * 2.4;
+    state.events.spikes.push({ x: Math.cos(a) * 2.9, z: Math.sin(a) * 2.9, strength: 1.1, deadCenter: true } as (typeof state.events.spikes)[number]);
+    sparks(Math.cos(a * 1.3) * 3.4, 3.6 + (k % 4) * 0.8, -3.4 + Math.sin(a) * 1.6, 1.8);
+    state.events.cameraTraumaAdd += 0.12;
+    const b = sim.bells()[k % sim.bells().length]!;
+    b.hitFlash = 1;
+    b.angVel += 1.6;
+    engine.processSimEvents(state);
+    state.events.spikes.length = 0;
+    state.events.sparkBursts.length = 0;
+    state.events.cameraTraumaAdd = 0;
+  }
+  if (before < 3.4 && finale >= 3.4) flash.classList.add('on');
+  if (before < 3.75 && finale >= 3.75) {
+    // Behind the flash: new light, new bells, fires out
+    round++;
+    sim.reset(round);
+    interp.reset();
+    engine.clearVfx();
+    flames.fill(0);
+    lastRung = -1;
+    for (const o of sideBells) o.visible = true;
+    engine.setMood('twilight');
+  }
+  if (finale >= 4.0) {
+    flash.classList.remove('on');
+    finale = 0;
+    say(round === 1 ? 'Now there are three bells' : 'Light them again', 5);
+  }
 }
 
 function handleEvents(): void {
@@ -184,22 +331,32 @@ function handleEvents(): void {
     sound.erupt(power, hit);
     out.spikes.push({ x, z, strength: 0.45 + power * 0.95, deadCenter: power > 0.95 } as (typeof out.spikes)[number]);
     out.cameraTraumaAdd += 0.1 + power * 0.28;
-    if (hit > 0) teach(1);
+    if (hit > 0) learned(0);
   }
+  if (ev.caught !== null) {
+    sound.catch();
+    learned(2);
+    const e = state.enemies.find((o) => o.id === ev.caught);
+    if (e) out.spikes.push({ x: e.x, z: e.z, strength: 0.55, deadCenter: false } as (typeof out.spikes)[number]);
+  }
+  if (ev.thrown !== null) sound.erupt(0.6, 1);
   for (const r of ev.rings) {
-    sound.ring(r.streak, r.speed);
-    for (const d of [-1, 0, 1]) {
-      out.sparkBursts.push({ x: r.x + d * 0.2, y: r.y - 0.1, z: r.z + 0.5, dirX: d * 0.8, dirY: 0.5, dirZ: 0.9, intensity: 1.4, bellDegree: 'I' });
-    }
+    sound.ring(r.chain, r.speed);
+    sound.fire();
+    lastRung = r.id;
+    sparks(r.x, r.y - 0.1, r.z + 0.5);
+    state.triadShockwaveTimer = 1;
+    state.triadShockwaveRadius = 0.3;
     out.cameraTraumaAdd += 0.42;
     cam.kick = 1;
-    slow = calm ? 1 : 0.28;
-    slowFor = 0.42;
-    teach(2);
-    if (r.streak > 1) {
+    slow = calm ? 0.7 : 0.3;
+    slowFor = 0.5;
+    if (lesson === 0) lesson = 1;
+    learned(1);
+    if (r.chain > 1) {
       const p = engine.projectWorldToScreen(r.x, r.y + 1.1, r.z);
-      streakEl.textContent = `${r.streak} in a row`;
-      streakEl.style.left = `${p.x}px`;
+      streakEl.textContent = `${r.chain} in a row`;
+      streakEl.style.left = `${Math.max(90, Math.min(window.innerWidth - 90, p.x))}px`;
       streakEl.style.top = `${p.y}px`;
       streakEl.classList.add('on');
       streakFor = 1.5;
@@ -228,31 +385,55 @@ function frame(now: number): void {
   const real = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
   last = now;
 
-  if (slowFor > 0) slowFor -= real;
+  if (sim.press.caught >= 0) slow = Math.max(0.25, slow - real * 8); // time to choose your moment
+  else if (slowFor > 0) slowFor -= real;
   else slow = Math.min(1, slow + real * 3.5);
   const dt = real * slow;
   time += dt;
   acc += dt;
 
   if (pointer.down) {
-    const hit = engine.getScreenToWater(pointer.sx, pointer.sy);
-    if (hit) {
-      pointer.x = hit.x;
-      pointer.z = hit.z;
+    // engine.camera is the drawn view, so this is exactly what the finger covers
+    ndc.set((pointer.sx / window.innerWidth) * 2 - 1, 1 - (pointer.sy / window.innerHeight) * 2);
+    ray.setFromCamera(ndc, engine.camera);
+    if (ray.ray.intersectPlane(touchPlane, hitAt)) {
+      pointer.x = hitAt.x;
+      pointer.z = hitAt.z + FINGER_LEAD;
     }
   }
   while (acc >= DT) {
     interp.capture(state);
-    sim.step(DT, pointer.down, pointer.x, pointer.z);
+    sim.step(DT, { down: pointer.down, x: pointer.x, z: pointer.z, catchId: pointer.catchId });
+    if (sim.events.thrown !== null) pointer.down = false; // one throw per touch
     acc -= DT;
     handleEvents();
   }
   sound.setCharge(sim.press.active, sim.press.charge);
 
+  runFinale(real);
+
+  // Fires catch, one ring at a time
+  FIRE_ORDER.forEach((b, i) => {
+    const goal = i < sim.fires ? 1 : 0;
+    flames[b]! += (goal - flames[b]!) * (1 - Math.exp(-real * 4));
+  });
+  for (let i = 0; i < FIRES; i++) pips.children[i]!.classList.toggle('lit', i < sim.fires);
+  state.triadShockwaveTimer = Math.max(0, state.triadShockwaveTimer - dt);
+  state.triadShockwaveRadius += dt * 8;
+
+  // Ring the thing worth catching
+  const flyer = finale > 0 || sim.press.caught >= 0 ? undefined : state.enemies.find((e) => e.id === lastRung && e.airborne && e.y > 0.5);
+  tapEl.classList.toggle('on', flyer !== undefined);
+  if (flyer) {
+    const p = engine.projectWorldToScreen(flyer.x, flyer.y, flyer.z);
+    tapEl.style.transform = `translate(${p.x}px, ${p.y}px)`;
+  }
+  if ((lessonFor -= real) <= 0) say('');
+
   // The engine's own marker shows where you are pressing and how full the charge is
   state.stylusX = sim.press.x;
   state.stylusZ = sim.press.z;
-  state.stylusLift = sim.press.active ? 1 : 0;
+  state.stylusLift = sim.press.active && sim.press.caught < 0 ? 1 : 0;
   state.plungeChargeNorm = sim.press.charge;
 
   // Follow whatever is highest, but hold still while aiming
