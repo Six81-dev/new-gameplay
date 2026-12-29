@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>Launch</title>
-    <meta name="claude:search" content="A small 3D water toy. Hold a floating brass machine in a stone pool at sunset, let go, and the water throws it at a hanging bell. Tap things in the air to catch and throw them again. Every ring lights a fire, and six fires set off a finale." />
+    <meta name="claude:search" content="A small 3D water toy. Hold a floating brass machine in a stone pool at sunset, let go, and the water throws it at a hanging bell. Tap things in the air to hit them at the bell again, and juggle as more join in. Every ring shakes the water harder, until you can let it go as one big wave that throws everything up at once." />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body {
@@ -23,16 +23,23 @@
         font-size: 30px; font-weight: 700; color: #ffd9a0; text-shadow: 0 2px 16px #000b; transition: opacity 0.25s, transform 0.25s;
       }
       #streak.on { opacity: 1; transform: translate(-50%, -60%) scale(1); }
-      #tap {
+      .tap {
         position: fixed; left: -44px; top: -44px; width: 88px; height: 88px; border: 3px solid #ffd9a0; border-radius: 50%;
         pointer-events: none; opacity: 0; transition: opacity 0.12s;
       }
+      .busy nav { pointer-events: none; opacity: 0.35; }
+      #call { position: fixed; left: 0; top: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
+      #call.on { opacity: 1; }
+      #call i { position: absolute; left: -58px; top: -58px; width: 116px; height: 116px; box-sizing: border-box; border: 6px solid #ffc04a; border-radius: 50%; box-shadow: 0 0 34px #ffa52e; animation: call 0.7s ease-out infinite; }
+      @keyframes call { from { transform: scale(0.75); opacity: 1; } to { transform: scale(1.35); opacity: 0.15; } }
+      .tap.late { border-color: #ff7a3c; }
+      #best { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 50px); left: calc(env(safe-area-inset-left, 0px) + 18px); font-size: 15px; pointer-events: none; text-shadow: 0 1px 6px #0009; }
       #mark {
         position: fixed; left: -48px; top: -48px; width: 96px; height: 96px; border: 5px solid #ffc04a; border-radius: 50%;
         box-shadow: 0 0 22px #ffb03aa0, inset 0 0 22px #ffb03a70; pointer-events: none; opacity: 0;
       }
       #mark.on { opacity: 1; }
-      #tap.on { opacity: 0.95; }
+      .tap.on { opacity: 0.95; }
       #pips { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 24px); left: calc(env(safe-area-inset-left, 0px) + 18px); display: flex; gap: 8px; pointer-events: none; }
       #pips i { width: 13px; height: 17px; border-radius: 50% 50% 50% 50% / 68% 68% 34% 34%; background: #0d1430a0; box-shadow: 0 0 0 1.5px #ffe9c8b0; transition: background 0.3s, box-shadow 0.3s; }
       #pips i.lit { background: #ffb347; box-shadow: 0 0 12px #ff9a3c; }
@@ -49,9 +56,11 @@
   </head>
   <body>
     <canvas id="c" aria-label="A stone pool at sunset with floating brass machines and a bell"></canvas>
-    <div id="tap"></div>
+    <div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div><div class="tap"></div>
     <div id="mark"></div>
+    <div id="call"><i></i></div>
     <div id="hint">Hold one of them, then let go</div>
+    <div id="best"></div>
     <div id="pips" aria-hidden="true"></div>
     <div id="streak" aria-live="polite"></div>
     <nav>

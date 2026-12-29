@@ -21,8 +21,12 @@ export interface LaunchEvents {
   erupted: { x: number; z: number; power: number; hit: number } | null;
   /** `chain` counts rings close together, whichever floater made them. */
   rings: Array<{ x: number; y: number; z: number; bell: number; id: number; chain: number; speed: number }>;
-  caught: number | null;
-  thrown: number | null;
+  /** Floaters batted back at a bell by a tap. */
+  batted: number[];
+  /** Floaters that jumped in because the juggle is going well. */
+  joined: Array<{ x: number; z: number }>;
+  /** The stored-up energy was let go. */
+  wave: boolean;
   splashes: Array<{ x: number; z: number; size: number }>;
   skips: number;
   knocks: number;
@@ -33,8 +37,6 @@ export interface Press {
   x: number;
   z: number;
   charge: number;
-  /** Floater held on a water spout after being tapped in mid-air, or -1. */
-  caught: number;
   /** The floater this press is mainly about, or -1. */
   target: number;
 }
@@ -43,8 +45,8 @@ export interface PressInput {
   down: boolean;
   x: number;
   z: number;
-  /** Set on the first frame of a press that landed on something in the air. */
-  catchId?: number;
+  /** Floaters tapped in mid-air since the last step. Several fingers are fine. */
+  taps?: readonly number[];
 }
 
 export interface Shot { vx: number; vy: number; vz: number }
@@ -107,7 +109,7 @@ const ASSIST_INNER = 0.33;
 const ASSIST_OUTER = 0.5;
 const LOCK_CHARGE = 0.55;
 
-/** A throw from the hand of a spout: always a good line to the bell. The skill was the catch. */
+/** A sure line to the bell, from anywhere. The skill is in the timing and the juggling. */
 export function shotAtBell(o: { x: number; y: number; z: number }, bell: BellState): Shot {
   const b = getBellBodyPos(bell);
   const t = 0.55 + Math.hypot(b.x - o.x, b.z - o.z) * 0.065;
@@ -178,8 +180,8 @@ export function makeBells(template: BellState): BellState[] {
 
 /** Fires to light before the finish. */
 export const FIRES = 6;
-const CHAIN_S = 5;
-const SPOUT_S = 1.1;
+/** How long a run survives with nothing in the air. */
+const CHAIN_GRACE_S = 1.2;
 
 const HOMES: ReadonlyArray<[EnemyType, number, number]> = [
   ['rammer', -1.25, -0.5],
@@ -191,7 +193,7 @@ const HOMES: ReadonlyArray<[EnemyType, number, number]> = [
 ];
 
 export class LaunchSim {
-  readonly press: Press = { active: false, x: 0, z: 0, charge: 0, caught: -1, target: -1 };
+  readonly press: Press = { active: false, x: 0, z: 0, charge: 0, target: -1 };
   events: LaunchEvents = LaunchSim.noEvents();
   /** Rings close together, across all floaters. */
   chain = 0;
@@ -199,9 +201,17 @@ export class LaunchSim {
   round = 0;
   /** 0..FIRES lit so far this round. */
   fires = 0;
+  /** 0..1, how hard the water is shaking with stored-up ringing. */
+  tremble = 0;
+  /** Crest radius of the big wave, or 0. */
+  waveR = 0;
+  /** Big waves let go this round. */
+  waves = 0;
+  private readonly lifted = new Set<number>();
   /** Recent aim, so the wobble of a lifting finger does not spoil the throw. */
   private readonly aimLog: Array<{ x: number; z: number }> = [];
-  private spoutLeft = 0;
+  /** Already on their way to a bell: tapping these again would only spoil it. */
+  private readonly inbound = new Set<number>();
   private lastBell = -1;
   private readonly skipCount = new Map<number, number>();
   private readonly bellRest = new Map<number, number>();
@@ -212,7 +222,7 @@ export class LaunchSim {
   }
 
   static noEvents(): LaunchEvents {
-    return { pressed: false, erupted: null, rings: [], splashes: [], skips: 0, knocks: 0, caught: null, thrown: null };
+    return { pressed: false, erupted: null, rings: [], splashes: [], skips: 0, knocks: 0, batted: [], joined: [], wave: false };
   }
 
   /** Bells in play this round. */
@@ -223,13 +233,72 @@ export class LaunchSim {
   reset(round = 0): void {
     this.round = round;
     this.fires = 0;
+    this.waves = 0;
+    this.waveR = 0;
+    this.tremble = 0;
     this.chain = 0;
     this.lastBell = -1;
-    this.state.enemies = HOMES.slice(0, Math.min(HOMES.length, 4 + round)).map(([t, x, z], i) => floater(i + 1, t, x, z));
+    this.state.enemies = HOMES.slice(0, Math.min(HOMES.length, 5 + round)).map(([t, x, z], i) => floater(i + 1, t, x, z));
     this.skipCount.clear();
     this.bellRest.clear();
-    Object.assign(this.press, { active: false, charge: 0, caught: -1, target: -1 });
+    this.inbound.clear();
+    Object.assign(this.press, { active: false, charge: 0, target: -1 });
     this.field.clear();
+  }
+
+  /** Enough ringing stored in the water to let go. */
+  ready(): boolean {
+    return this.fires >= FIRES && this.waveR === 0;
+  }
+
+  /** Let the stored ringing go: a circular wave sweeps out and throws up all it passes. */
+  release(): boolean {
+    if (!this.ready()) return false;
+    this.fires = 0;
+    this.waves++;
+    this.waveR = 0.05;
+    this.lifted.clear();
+    this.releasing = true;
+    return true;
+  }
+  private releasing = false;
+
+  private shake(dt: number): void {
+    const goal = this.waveR > 0 ? 0 : this.fires / FIRES;
+    this.tremble += (goal - this.tremble) * Math.min(1, dt * (goal < this.tremble ? 9 : 4));
+    const k = this.tremble;
+    if (k < 0.02) return;
+    // Rings from the middle and three points around it cross and stand, faster and taller with every bell
+    const s = Math.sin(this.time * (17 + 11 * k)) * (0.004 + 0.022 * k * k);
+    this.field.injectRadialImpulse(0, 0, s, 0.6);
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3 + 0.5;
+      this.field.injectRadialImpulse(Math.cos(a) * 2.3, Math.sin(a) * 2.3, -s, 0.55);
+    }
+  }
+
+  private sweep(dt: number): void {
+    if (this.waveR === 0) return;
+    this.waveR += dt * 4.2;
+    const n = Math.max(8, Math.round(this.waveR * 9));
+    if (this.waveR < 4) {
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        this.field.injectRadialImpulse(Math.cos(a) * this.waveR, Math.sin(a) * this.waveR, 0.085, 0.55);
+      }
+    }
+    for (const e of this.state.enemies) {
+      if (this.lifted.has(e.id) || this.inbound.has(e.id) || Math.hypot(e.x, e.z) > this.waveR) continue;
+      this.lifted.add(e.id);
+      e.airborne = true;
+      e.y = Math.max(e.y, 0.1);
+      // Different heights, so they come down one after another
+      e.vy = 8.8 + ((e.id * 5) % 7) * 0.42;
+      e.vx = -e.x * 0.22;
+      e.vz = -e.z * 0.22 - 0.4;
+      this.skipCount.set(e.id, 0);
+    }
+    if (this.waveR > 5.2) this.waveR = 0;
   }
 
   /** Everything afloat goes up at once. */
@@ -260,8 +329,14 @@ export class LaunchSim {
     const { state, field, press } = this;
     const ev = (this.events = LaunchSim.noEvents());
     this.time += dt;
-    this.chainLeft -= dt;
-    if (this.chainLeft <= 0) this.chain = 0;
+    // A run lives for as long as something is in the air
+    if (this.inAir() > 0) this.chainLeft = CHAIN_GRACE_S;
+    else if ((this.chainLeft -= dt) <= 0) this.chain = 0;
+    ev.wave = this.releasing;
+    this.releasing = false;
+    this.shake(dt);
+    this.sweep(dt);
+    for (const id of input.taps ?? []) this.bat(id, ev);
 
     let { x, z } = input;
     const r = Math.hypot(x, z);
@@ -275,46 +350,24 @@ export class LaunchSim {
       if (!press.active) {
         press.active = true;
         press.charge = 0;
-        press.caught = -1;
         this.aimLog.length = 0;
         ev.pressed = true;
-        const e = input.catchId === undefined ? undefined : state.enemies.find((o) => o.id === input.catchId && o.airborne);
-        if (e) {
-          press.caught = e.id;
-          this.spoutLeft = SPOUT_S;
-          this.chainLeft = Math.max(this.chainLeft, 3);
-          ev.caught = e.id;
-        }
       }
-      const held = press.caught >= 0 ? state.enemies.find((o) => o.id === press.caught) : undefined;
-      if (held) {
-        press.x = held.x;
-        press.z = held.z;
-        press.target = held.id;
-        press.charge = Math.min(1, press.charge + dt / 0.35);
-        field.injectRadialImpulse(held.x, held.z, 0.05, 0.6);
-        this.spoutLeft -= dt;
-        if (this.spoutLeft <= 0) this.throwHeld(ev);
-      } else {
-        this.aimLog.push({ x, z });
-        if (this.aimLog.length > 6) this.aimLog.shift();
-        press.x = x;
-        press.z = z;
-        press.charge = Math.min(1, press.charge + dt / CHARGE_S);
-        press.target = this.nearest(x, z);
-        // The water sinks under your finger: you can see the energy going in
-        field.injectRadialImpulse(x, z, -0.034 - 0.022 * press.charge, 0.75 + 0.25 * press.charge);
-      }
+      this.aimLog.push({ x, z });
+      if (this.aimLog.length > 6) this.aimLog.shift();
+      press.x = x;
+      press.z = z;
+      press.charge = Math.min(1, press.charge + dt / CHARGE_S);
+      press.target = this.nearest(x, z);
+      // The water sinks under your finger: you can see the energy going in
+      field.injectRadialImpulse(x, z, -0.034 - 0.022 * press.charge, 0.75 + 0.25 * press.charge);
     } else if (press.active) {
-      if (press.caught >= 0) this.throwHeld(ev);
-      else {
-        const steady = this.aimLog[0];
-        if (steady) {
-          press.x = steady.x;
-          press.z = steady.z;
-        }
-        this.erupt(ev);
+      const steady = this.aimLog[0];
+      if (steady) {
+        press.x = steady.x;
+        press.z = steady.z;
       }
+      this.erupt(ev);
     }
 
     for (const e of state.enemies) this.stepFloater(e, dt, ev);
@@ -336,19 +389,43 @@ export class LaunchSim {
     return id;
   }
 
-  private throwHeld(ev: LaunchEvents): void {
-    const { press, state } = this;
-    const e = state.enemies.find((o) => o.id === press.caught);
-    if (e) {
-      Object.assign(e, shotAtBell(e, this.bells()[this.nextBell(e)]!));
-      e.hitFlash = 1;
-      ev.thrown = e.id;
+  inAir(): number {
+    return this.state.enemies.reduce((n, e) => n + (e.airborne ? 1 : 0), 0);
+  }
+
+  /** In the air and not already flying at a bell. */
+  tappable(e: EnemyState): boolean {
+    return e.airborne && e.y > 0.35 && !this.inbound.has(e.id);
+  }
+
+  private bat(id: number, ev: LaunchEvents): void {
+    const e = this.state.enemies.find((o) => o.id === id);
+    if (!e || !this.tappable(e)) return;
+    Object.assign(e, shotAtBell(e, this.bells()[this.nextBell(e)]!));
+    e.hitFlash = 1;
+    this.bellRest.set(id, 0);
+    this.inbound.add(id);
+    ev.batted.push(id);
+  }
+
+  /** The longer the run, the more things want to be in it. */
+  private invite(ev: LaunchEvents): void {
+    if (this.chain < 2) return;
+    const want = Math.min(3, 2 + Math.floor((this.chain - 2) / 4) + (this.round > 0 ? 1 : 0));
+    if (this.inAir() >= want) return;
+    let pick: EnemyState | undefined;
+    for (const e of this.state.enemies) {
+      if (e.airborne || e.id === this.press.target) continue;
+      if (!pick || Math.hypot(e.x, e.z) < Math.hypot(pick.x, pick.z)) pick = e;
     }
-    // Stay "pressed" until the finger lifts, but with nothing in hand
-    press.caught = -1;
-    press.target = -1;
-    press.active = false;
-    press.charge = 0;
+    if (!pick) return;
+    pick.airborne = true;
+    pick.y = Math.max(pick.y, 0.1);
+    pick.vx = -pick.x * 0.3;
+    pick.vz = -pick.z * 0.3 - 0.5;
+    pick.vy = 8.2;
+    this.field.injectRadialImpulse(pick.x, pick.z, 0.6, 0.8);
+    ev.joined.push({ x: pick.x, z: pick.z });
   }
 
   private erupt(ev: LaunchEvents): void {
@@ -395,28 +472,13 @@ export class LaunchSim {
         e.vx -= (e.x / r) * pull;
         e.vz -= (e.z / r) * pull;
       }
-      const aimed = this.press.active && this.press.caught < 0 && shotFor(this.press, e) !== null;
+      const aimed = this.press.active && shotFor(this.press, e) !== null;
       const drag = Math.pow(aimed ? 0.8 : 0.965, dt * 60); // hold still while being aimed at
       e.vx *= drag;
       e.vz *= drag;
       e.rotY += dt * 0.12;
       e.x += e.vx * dt;
       e.z += e.vz * dt;
-      return;
-    }
-
-    if (this.press.caught === e.id) {
-      // Riding the spout
-      e.vx = e.vy = e.vz = 0;
-      const r = Math.hypot(e.x, e.z);
-      if (r > 4) {
-        e.x += (e.x * (4 / r) - e.x) * Math.min(1, dt * 6);
-        e.z += (e.z * (4 / r) - e.z) * Math.min(1, dt * 6);
-      }
-      e.y += (Math.max(1.5, Math.min(e.y, 2.6)) - e.y) * Math.min(1, dt * 8);
-      e.rotY += dt * 9;
-      e.tiltX *= 0.9;
-      e.tiltZ *= 0.9;
       return;
     }
 
@@ -439,6 +501,7 @@ export class LaunchSim {
       e.vz = -nz * 2.7;
       e.vy = e.y < 0.5 ? 3.6 : Math.min(e.vy, 1.5);
       e.y = Math.max(e.y, 0.5);
+      this.inbound.delete(e.id);
       ev.knocks++;
       return;
     }
@@ -462,6 +525,7 @@ export class LaunchSim {
         return;
       }
       e.airborne = false;
+      this.inbound.delete(e.id);
       e.vy = 0;
       e.vx *= 0.35;
       e.vz *= 0.35;
@@ -490,10 +554,9 @@ export class LaunchSim {
     const b = getBellBodyPos(bell);
     const speed = Math.hypot(e.vx, e.vy, e.vz);
     this.chain++;
-    this.chainLeft = CHAIN_S;
+    this.inbound.delete(e.id);
     this.lastBell = index;
-    // Long chains light the court faster
-    this.fires = Math.min(FIRES, this.fires + (this.chain >= 3 ? 2 : 1));
+    this.fires = Math.min(FIRES, this.fires + 1);
     this.bellRest.set(e.id, 0.5);
     bell.angVel = Math.min(5.5, 1.8 + speed * 0.35); // positive swings away from the pool
     bell.hitFlash = 1;
@@ -504,6 +567,7 @@ export class LaunchSim {
     e.vz = (-bell.z / r) * 3.1;
     e.vy = 5.6;
     this.skipCount.set(e.id, 0);
+    this.invite(ev);
   }
 
   private collide(ev: LaunchEvents): void {

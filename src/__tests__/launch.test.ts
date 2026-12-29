@@ -10,7 +10,7 @@ function toy(round = 0) {
   state.bells = makeBells(state.bells[0]!);
   const sim = new LaunchSim(state, getWaveField(state));
   if (round) sim.reset(round);
-  const go = (down: boolean, x = 0, z = 0, catchId?: number): void => sim.step(DT, { down, x, z, catchId });
+  const go = (down: boolean, x = 0, z = 0, tap?: number): void => sim.step(DT, { down, x, z, taps: tap === undefined ? [] : [tap] });
   for (let i = 0; i < 30; i++) go(false);
   return { state, sim, go };
 }
@@ -68,39 +68,85 @@ describe('Launch toy', () => {
     expect(wrong / n).toBeLessThan(0.12);
   }, 60_000);
 
-  it('catches with one tap and throws at a bell, building a chain and lighting every fire', () => {
-    const { state, sim, go } = toy();
-    const e = state.enemies[0]!;
-    const a = Math.atan2(-6.1 - e.z, -e.x) + Math.PI;
-    const px = e.x + Math.cos(a) * 0.7;
-    const pz = e.z + Math.sin(a) * 0.7;
-    const chains: number[] = [];
-    let held = 0;
-    for (let i = 0; i < 60 * 20 && sim.fires < FIRES; i++) {
-      if (i < 48) go(true, px, pz);
-      else if (held > 0) { go(true); held--; }
-      else if (e.airborne && e.vy < -1 && chains.length > 0) { go(true, 0, 0, e.id); held = 8; }
-      else go(false);
-      for (const r of sim.events.rings) chains.push(r.chain);
+  /** Someone tapping the most urgent thing they can see, `gap` seconds between taps, missing some. */
+  function juggle(round: number, gap: number, miss: number, seconds = 60) {
+    const { state, sim, go } = toy(round);
+    let seed = 7;
+    const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const e0 = state.enemies[0]!;
+    Object.assign(e0, { airborne: true, y: 3, vy: 2 });
+    let wait = 0;
+    let best = 0;
+    let most = 0;
+    let runs = 0;
+    let end = 0;
+    const seen = new Set<number>();
+    for (let t = 0; t < seconds; t += DT) {
+      wait -= DT;
+      let tap: number | undefined;
+      const c = state.enemies.filter((e) => sim.tappable(e) && e.vy < 1).sort((a, b) => a.y - b.y)[0];
+      if (wait <= 0 && c) {
+        wait = gap * (0.8 + rnd() * 0.5);
+        if (rnd() > miss) tap = c.id;
+      }
+      const before = sim.chain;
+      go(false, 0, 0, tap);
+      for (const r of sim.events.rings) seen.add(r.bell);
+      if (before > 0 && sim.chain === 0) { runs++; end ||= t; if (sim.inAir() === 0) break; }
+      best = Math.max(best, sim.chain);
+      most = Math.max(most, sim.inAir());
     }
-    expect(chains.slice(0, 4)).toEqual([1, 2, 3, 4]);
-    expect(sim.fires).toBe(FIRES);
+    return { best, most, runs, end, fires: sim.fires, seen: seen.size };
+  }
+
+  it('turns a run of taps into a growing juggle', () => {
+    const table = [[0, 0.35, 0.1], [0, 0.5, 0.2], [0, 0.8, 0.3], [1, 0.35, 0.1], [1, 0.6, 0.25]].map(([r, g, x]) => ({ r, g, x, ...juggle(r!, g!, x!) }));
+    console.log(table.map((t) => JSON.stringify(t)).join('\n'));
+    expect(table[0]!.best).toBeGreaterThan(8);
+    expect(table[0]!.most).toBeGreaterThanOrEqual(3);
+    expect(table[0]!.fires).toBe(FIRES);
+    expect(table[3]!.seen).toBeGreaterThan(1);
+  }, 60_000);
+
+  it('shakes harder with every ring, then one wave throws everything up', () => {
+    const { state, sim, go } = toy();
+    const field = getWaveField(state);
+    const height = (): number => {
+      let top = 0;
+      for (let t = 0; t < 90; t++) {
+        go(false);
+        if (t > 45) for (let x = -3; x <= 3; x += 0.25) for (let z = -3; z <= 3; z += 0.25) top = Math.max(top, Math.abs(field.sampleHeight(x, z)));
+      }
+      return top;
+    };
+    const tops = [0, 2, 4, 6].map((f) => { sim.fires = f; return height(); });
+    console.log('ripple', tops.map((t) => t.toFixed(3)).join(' '));
+    expect(tops[1]!).toBeGreaterThan(tops[0]!);
+    expect(tops[2]!).toBeGreaterThan(tops[1]!);
+    expect(tops[3]!).toBeGreaterThan(tops[2]!);
+    expect(tops[3]!).toBeLessThan(0.6);
+    expect(state.enemies.every((e) => !e.airborne)).toBe(true);
+    expect(sim.release()).toBe(true);
+    expect(sim.release()).toBe(false);
+    const up = new Set<number>();
+    let together = 0;
+    for (let i = 0; i < 100; i++) {
+      go(false);
+      for (const e of state.enemies) if (e.airborne) up.add(e.id);
+      together = Math.max(together, sim.inAir());
+    }
+    expect(up.size).toBe(state.enemies.length);
+    expect(together).toBe(state.enemies.length);
   });
 
-  it('uses different bells in later rounds', () => {
-    const { state, sim, go } = toy(1);
-    expect(sim.bells().length).toBe(3);
-    const e = state.enemies[0]!;
-    const seen = new Set<number>();
-    Object.assign(e, { airborne: true, y: 3, vy: -1 });
-    let held = 0;
-    for (let i = 0; i < 60 * 12; i++) {
-      if (held > 0) { go(true); held--; }
-      else if (e.airborne && e.vy < -1) { go(true, 0, 0, e.id); held = 8; }
-      else go(false);
-      for (const r of sim.events.rings) seen.add(r.bell);
-    }
-    expect(seen.size).toBeGreaterThan(1);
+  it('ends the run once everything is back in the water', () => {
+    const { state, sim, go } = toy();
+    Object.assign(state.enemies[0]!, { airborne: true, y: 3, vy: 2 });
+    go(false, 0, 0, 1);
+    for (let i = 0; i < 90; i++) go(false);
+    expect(sim.chain).toBe(1);
+    for (let i = 0; i < 60 * 8; i++) go(false);
+    expect(sim.chain).toBe(0);
   });
 
   it('settles back within reach with nothing lost', () => {

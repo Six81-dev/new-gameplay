@@ -21,6 +21,7 @@ export class LaunchSound {
   private room: ConvolverNode | null = null;
   private noise: AudioBuffer | null = null;
   private charge: { gain: GainNode; filter: BiquadFilterNode } | null = null;
+  private hum: { gain: GainNode; pulse: OscillatorNode; depth: GainNode; filter: BiquadFilterNode } | null = null;
   muted = false;
 
   /** Must be called from a tap or click. */
@@ -76,6 +77,32 @@ export class LaunchSound {
     src.connect(filter).connect(gain).connect(this.out);
     src.start();
     this.charge = { gain, filter };
+
+    // The pool humming along with the bells: a low D and A that shiver faster as they build
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0;
+    const shiver = ctx.createGain();
+    shiver.gain.value = 0.7;
+    const depth = ctx.createGain();
+    depth.gain.value = 0.3;
+    const pulse = ctx.createOscillator();
+    pulse.frequency.value = 4;
+    pulse.connect(depth).connect(shiver.gain);
+    const humFilter = ctx.createBiquadFilter();
+    humFilter.type = 'lowpass';
+    humFilter.frequency.value = 240;
+    for (const [f, a, type] of [[73.42, 0.5, 'sine'], [146.83, 0.4, 'triangle'], [220, 0.22, 'triangle']] as const) {
+      const o = ctx.createOscillator();
+      o.type = type;
+      o.frequency.value = f;
+      const g = ctx.createGain();
+      g.gain.value = a;
+      o.connect(g).connect(humFilter);
+      o.start();
+    }
+    humFilter.connect(shiver).connect(humGain).connect(this.out);
+    pulse.start();
+    this.hum = { gain: humGain, pulse, depth, filter: humFilter };
     void ctx.resume().catch(() => undefined);
   }
 
@@ -94,6 +121,24 @@ export class LaunchSound {
     const t = this.ctx.currentTime;
     this.charge.gain.gain.setTargetAtTime(active ? 0.05 + 0.07 * amount : 0, t, active ? 0.05 : 0.015);
     this.charge.filter.frequency.setTargetAtTime(180 + 620 * amount, t, 0.05);
+  }
+
+  /** How hard the water is shaking, 0..1. */
+  setTremble(k: number): void {
+    if (!this.ctx || !this.hum) return;
+    const t = this.ctx.currentTime;
+    this.hum.gain.gain.setTargetAtTime(k < 0.02 ? 0 : 0.02 + 0.13 * k * k, t, 0.12);
+    this.hum.pulse.frequency.setTargetAtTime(3.5 + 7 * k, t, 0.15);
+    this.hum.filter.frequency.setTargetAtTime(200 + 700 * k, t, 0.15);
+  }
+
+  /** The big wave: a deep push, then water rushing outwards. */
+  wave(): void {
+    this.tone(110, 34, 0.75, 1.2);
+    this.burst(260, 3400, 0.5, 1.1, 0.4);
+    this.tone(NOTES[0]!, NOTES[0]!, 0.2, 2.6, 0, 0.7);
+    this.tone(NOTES[3]!, NOTES[3]!, 0.16, 2.6, 0.06, 0.7);
+    this.tone(NOTES[5]!, NOTES[5]!, 0.14, 2.6, 0.12, 0.7);
   }
 
   private tone(freq: number, to: number, level: number, decay: number, delay = 0, wet = 0, type: OscillatorType = 'sine'): void {
@@ -150,7 +195,9 @@ export class LaunchSound {
   }
 
   ring(chain: number, speed: number): void {
-    const f = NOTES[Math.min(NOTES.length - 1, chain - 1)]!;
+    // Climb the scale once, then keep dancing around its top half
+    const i = chain - 1;
+    const f = NOTES[i < NOTES.length ? i : 4 + ((i * 3) % 5)]!;
     const level = 0.34 + Math.min(0.2, speed * 0.015);
     for (const [ratio, amp, decay] of PARTIALS) this.tone(f * ratio, f * ratio, amp * level, decay, 0, 0.55);
     this.burst(6000, 1800, 0.08, 0.05, 0.3);
