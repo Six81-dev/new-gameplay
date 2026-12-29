@@ -8,8 +8,8 @@ import { createRenderEngine } from '../rendering/renderEngine';
 import { RenderInterpolator } from '../rendering/renderInterpolator';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 import { WORLD_CONSTANTS } from '../sim/types';
-import { ITEM_COLORS, Items } from './items';
-import { CREST, FINISH_FROM, GRAVITY, LaunchSim, MAX_ITEMS, makeBells } from './launchSim';
+import { ITEM_COLORS, Items, TOYS } from './items';
+import { CREST, DIP_S, FINISH_FROM, GRAVITY, LaunchSim, MAX_ITEMS, makeBells } from './launchSim';
 import { HotBell, Lightning, Molten, Steam } from './forgeVfx';
 import { LaunchSound } from './launchSound';
 
@@ -29,6 +29,8 @@ const tapEls = Array.from(document.querySelectorAll<HTMLElement>('.tap'));
 const callEl = document.getElementById('call')!;
 const bestEl = document.getElementById('best')!;
 const markEl = document.getElementById('mark')!;
+const choice = document.getElementById('choice')!;
+const cards = document.getElementById('cards')!;
 const pips = document.getElementById('pips')!;
 pips.innerHTML = ITEM_COLORS.slice(0, MAX_ITEMS).map((c) => `<i style="--c:${c}"></i>`).join('');
 
@@ -79,6 +81,7 @@ const bolts = new Lightning();
 const molten = new Molten();
 const steam = new Steam();
 const items = new Items();
+const bronze = new THREE.Color(1, 0.36, 0.05);
 const hotBells: HotBell[] = [];
 const steamTint = new THREE.Color();
 let water: THREE.Object3D | undefined;
@@ -175,6 +178,14 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button > 0) return;
   e.preventDefault();
   sound.unlock();
+  if (sim.showing) {
+    // Tapping the toy itself works as well as its card
+    const near = state.enemies
+      .map((o) => { const p = engine.projectWorldToScreen(o.x, o.y, o.z); return { id: o.id, d: Math.hypot(p.x - e.clientX, p.y - e.clientY) }; })
+      .sort((p, q) => p.d - q.d)[0];
+    if (near && near.d < 95) choose(near.id);
+    return;
+  }
   // Any finger, any time: hitting something in the air comes first
   const flyer = flyingAt(e.clientX, e.clientY);
   if (flyer !== undefined) {
@@ -215,6 +226,8 @@ muteBtn.addEventListener('click', () => {
 });
 resetBtn.addEventListener('click', () => {
   sim.reset(round);
+  offered = false;
+  closeChoice();
   molten.clear();
   steam.clear();
   bolts.clear();
@@ -259,6 +272,7 @@ let streakFor = 0;
 let finale = 0;
 let wasCrest = false;
 let toldCool = false;
+let offered = false;
 let best = 0;
 let runBest = 0;
 let hang = 0;
@@ -387,7 +401,7 @@ function runForge(real: number, dt: number): void {
     if (Math.random() < 0.1) state.events.cameraTraumaAdd += 0.05;
   }
   // The pool itself comes to the boil: wisps while the bells are hot, thick clouds as they go in
-  const boil = Math.max(melting ? 1 : 0, Math.min(1, -sim.level * 3), Math.max(0, total - 0.55) * 0.35);
+  const boil = Math.max(melting ? 1 : 0, Math.min(1, -sim.level * 3), Math.max(0, total - 0.55) * 0.35) * (sim.showing ? 0.12 : 1);
   simmer += real * boil * 24;
   while (simmer > 1) {
     simmer -= 1;
@@ -408,6 +422,39 @@ function runForge(real: number, dt: number): void {
   steam.update(dt, engine.camera, steamTint, glow * 0.6);
 }
 
+function openChoice(ids: number[]): void {
+  sim.show(ids);
+  interp.reset();
+  drips.length = 0;
+  sprays.length = 0;
+  say('');
+  cards.replaceChildren(...ids.map((id) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.setProperty('--c', ITEM_COLORS[id - 1]!);
+    const name = document.createElement('b');
+    name.textContent = TOYS[id - 1]!.name;
+    const what = document.createElement('span');
+    what.textContent = TOYS[id - 1]!.power;
+    b.append(name, what);
+    b.addEventListener('click', () => { sound.unlock(); choose(id); });
+    return b;
+  }));
+  choice.classList.add('on');
+  choice.removeAttribute('inert');
+}
+
+function closeChoice(): void {
+  choice.classList.remove('on');
+  choice.setAttribute('inert', '');
+}
+
+function choose(id: number): void {
+  if (!sim.dip(id)) return;
+  sound.zap(3);
+  closeChoice();
+}
+
 /** Every bell gone: let the steam have its moment, then the evening moves on. */
 function runFinale(real: number): void {
   if (finale === 0) {
@@ -418,6 +465,13 @@ function runFinale(real: number): void {
     runBest = 0;
     return;
   }
+  // Before the next round, the bronze in the pool is good for one toy
+  if (finale >= 1.5 && !offered) {
+    offered = true;
+    const ids = sim.offer();
+    if (ids.length > 0) openChoice(ids);
+  }
+  if (sim.showing && !(sim.showing.picked >= 0 && sim.showing.t > DIP_S)) return;
   const before = finale;
   finale += real;
   if (before < 1.9 && finale >= 1.9) flash.classList.add('on');
@@ -438,6 +492,7 @@ function runFinale(real: number): void {
   if (finale >= 2.5) {
     flash.classList.remove('on');
     finale = 0;
+    offered = false;
     say(`Next set: ${sim.need}${sim.hung().length > 1 ? ', and three bells' : ''}`, 5);
   }
 }
@@ -517,6 +572,30 @@ function handleEvents(): void {
       b.angVel = 3;
     }
     hang = 2.6;
+  }
+  for (const p of ev.powers) {
+    sound.power();
+    sparks(p.x, p.y, p.z, 1);
+    if (p.id === 2) items.split(p.x, p.y, p.z);
+  }
+  if (ev.dipped) {
+    sound.hiss(1);
+    sound.splash(0.8);
+    const { x, z } = ev.dipped;
+    out.spikes.push({ x, z, strength: 0.5, deadCenter: false } as (typeof out.spikes)[number]);
+    for (let i = 0; i < 9; i++) steam.puff(x, sim.level + 0.1, z, 0.7, 1.8, 0.35, 1.5);
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2;
+      molten.pour({ x, y: sim.level + 0.5, z }, { x: x + Math.cos(a) * 1.5, y: sim.level, z: z + Math.sin(a) * 1.5 }, 0.04 + Math.random() * 0.05);
+    }
+  }
+  if (ev.gilded !== null) {
+    sound.gilded();
+    out.cameraTraumaAdd += 0.25;
+    cam.kick = 0.8;
+    const e = state.enemies.find((o) => o.id === ev.gilded);
+    if (e) sparks(e.x, 0.6, e.z, 2);
+    say(`${TOYS[ev.gilded - 1]!.name}: ${TOYS[ev.gilded - 1]!.power.toLowerCase()}`, 2.2);
   }
   for (const s of ev.spawned) {
     sound.pop(state.enemies.length);
@@ -650,6 +729,7 @@ function frame(now: number): void {
     el.classList.toggle('off', i >= sim.need);
     el.classList.toggle('here', i < state.enemies.length);
     el.classList.toggle('lit', i < sim.fires);
+    el.classList.toggle('gold', sim.gilded.has(i + 1));
     el.classList.toggle('linked', sim.links.includes(i + 1));
   }
   state.triadShockwaveTimer = Math.max(0, state.triadShockwaveTimer - dt);
@@ -660,7 +740,7 @@ function frame(now: number): void {
   state.enemies.forEach((e, i) => {
     const el = tapEls[i];
     if (!el) return;
-    const on = sim.tappable(e) && (e.vy < 5 || sim.links.length > 0);
+    const on = !sim.showing && sim.tappable(e) && (e.vy < 5 || sim.links.length > 0);
     el.classList.toggle('on', on);
     if (!on) return;
     const p = engine.projectWorldToScreen(e.x, e.y, e.z);
@@ -696,7 +776,9 @@ function frame(now: number): void {
   drawSwell();
   shed(dt);
   interp.render(state, acc / DT, (mix) => {
-    items.update(state.enemies, (id) => sim.isDry(id), (id) => sim.links.includes(id), dt, time);
+    items.update(state.enemies, (id) => sim.gilded.has(id), (id) => sim.isDry(id), (id) => sim.links.includes(id), dt, time);
+    // The bell's bronze still glowing at the bottom of the pool
+    if (sim.showing) items.lights.push({ x: 0, y: sim.level - 0.1, z: 0.4, color: bronze, power: 2.6 + 0.4 * Math.sin(time * 3) });
     engine.renderFrame(state, dt, time, 0, interp.prevWave, mix);
   });
 }

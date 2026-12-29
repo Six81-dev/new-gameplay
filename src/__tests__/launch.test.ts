@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CREST, HOT, LaunchSim, makeBells, swellAt } from '../launch/launchSim';
+import { CREST, DIP_S, HOT, LaunchSim, TOY, makeBells, swellAt } from '../launch/launchSim';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 
 const DT = 1 / 60;
@@ -237,6 +237,89 @@ describe('Launch toy', () => {
     sim.heat[0] = 0.8;
     for (let i = 0; i < 600; i++) go(false);
     expect(sim.heat[0]!).toBe(0.8);
+  });
+
+  describe('gilded toys', () => {
+    /** Taps one toy in the air and counts what it does. */
+    const fire = (id: number, gilt: boolean, round = 2) => {
+      const { state, sim, go } = toy(round);
+      if (gilt) sim.gilded.add(id);
+      const e = state.enemies[id - 1]!;
+      Object.assign(e, { airborne: true, y: 3, x: 0, z: 1, vx: 0, vz: 0, vy: 1 });
+      go(false, 0, 0, id);
+      const bells: number[] = [];
+      let again = false;
+      for (let i = 0; i < 260; i++) {
+        go(false);
+        bells.push(...sim.events.rings.map((r) => r.bell));
+        if (bells.length > 0 && sim.tappable(e)) again = true;
+      }
+      return { bells, again };
+    };
+
+    it('duck stays wet, apple hits twice, ball goes on to another bell or back to the only one', () => {
+      expect(fire(TOY.duck, false).again).toBe(false);
+      expect(fire(TOY.duck, true).again).toBe(true);
+      expect(fire(TOY.apple, false).bells.length).toBe(1);
+      expect(fire(TOY.apple, true).bells.length).toBe(2);
+      expect(fire(TOY.ball, false).bells.length).toBe(1);
+      expect(new Set(fire(TOY.ball, true).bells).size).toBe(2);
+      expect(fire(TOY.ball, true, 0).bells).toEqual([0, 0]);
+    });
+
+    it('star buys time, boat brings its neighbours, fish leaps by itself', () => {
+      const linkTime = (gilt: boolean): number => {
+        const { state, sim, go } = toy();
+        if (gilt) sim.gilded.add(TOY.star);
+        for (const e of state.enemies) Object.assign(e, { airborne: true, y: 5, vy: 5 });
+        go(false, 0, 0, 1);
+        let i = 0;
+        while (sim.events.crack === 0 && i++ < 300) go(false);
+        return i;
+      };
+      expect(linkTime(true)).toBeGreaterThan(linkTime(false) * 1.5);
+      const lift = (gilt: number | null): number => {
+        const { state, sim, go } = toy(3);
+        if (gilt) sim.gilded.add(gilt);
+        const at = [[-2.4, 1], [-2.4, 2], [-2, -1.6], [2.2, -1.8], [0.2, 0.5], [2.4, 2]];
+        // Too quick for the swell to gather anything
+        state.enemies.forEach((e, i) => Object.assign(e, { x: at[i]![0], z: at[i]![1], vx: 0, vz: 0 }));
+        for (let i = 0; i < 26; i++) go(true, 0.2, 0.5);
+        go(false, 0.2, 0.5);
+        return state.enemies.filter((e) => e.airborne).length;
+      };
+      const plain = lift(null);
+      console.log('lift', plain, lift(TOY.boat), lift(TOY.fish));
+      expect(lift(TOY.boat)).toBeGreaterThan(plain + 1);
+      expect(lift(TOY.fish)).toBe(plain + 1);
+    });
+
+    it('offers three toys from the next set, gilds the one picked and keeps it', () => {
+      const { state, sim, go } = toy(0);
+      const ids = sim.offer(() => 0.5);
+      expect(ids.length).toBe(3);
+      expect(ids.every((id) => id <= 4)).toBe(true);
+      sim.show(ids);
+      expect(sim.dip(ids[1]!)).toBe(false); // not before they have surfaced
+      for (let i = 0; i < 60; i++) go(false);
+      expect(state.enemies.every((e) => e.y > 0.4)).toBe(true);
+      expect(sim.dip(ids[1]!)).toBe(true);
+      expect(sim.dip(ids[0]!)).toBe(false);
+      let dips = 0;
+      let golds = 0;
+      for (let i = 0; i < DIP_S * 60; i++) { go(false); dips += sim.events.dipped ? 1 : 0; golds += sim.events.gilded ? 1 : 0; }
+      expect([dips, golds]).toEqual([1, 1]);
+      sim.reset(1);
+      expect([...sim.gilded]).toEqual([ids[1]]);
+      expect(sim.offer().includes(ids[1]!)).toBe(false);
+      for (let id = 1; id <= 6; id++) sim.gilded.add(id);
+      expect(sim.offer()).toEqual([]);
+      for (const g of [1, 2, 3]) {
+        sim.reset(g);
+        sim.spawnAll();
+        expect(state.enemies.length).toBe(sim.need);
+      }
+    });
   });
 
   it('ends the run once everything is back in the water', () => {

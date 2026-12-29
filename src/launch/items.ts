@@ -14,12 +14,26 @@ interface Item {
   color: THREE.Color;
   glow: number;
   born: number;
+  /** 0..1, how gilded it looks. */
+  gold: number;
 }
+
+export const TOYS: ReadonlyArray<{ name: string; power: string }> = [
+  { name: 'Duck', power: 'Never dries out' },
+  { name: 'Apple', power: 'Splits and hits twice' },
+  { name: 'Beach ball', power: 'Bounces on for a second hit' },
+  { name: 'Star', power: 'More time to link' },
+  { name: 'Sailboat', power: 'Brings its neighbours along' },
+  { name: 'Fish', power: 'Leaps up with every swell' },
+];
+const BRONZE = new THREE.Color('#ffb43a');
 
 const V = THREE.Vector3;
 
 export class Items {
   readonly group = new THREE.Group();
+  private readonly half: THREE.Object3D;
+  private halfAt = { x: 0, y: 0, z: 0, t: 1, life: 0.42 };
   private readonly items: Item[] = [];
   /** Fed to the water shader so each one lights and reflects on the surface. */
   readonly lights: Array<{ x: number; y: number; z: number; color: THREE.Color; power: number }> = [];
@@ -42,12 +56,27 @@ export class Items {
       });
       group.visible = false;
       this.group.add(group);
-      this.items.push({ group, mats, color, glow: 0, born: 0 });
+      this.items.push({ group, mats, color, glow: 0, born: 0, gold: 0 });
     });
+    // The other half of a split apple
+    this.half = this.items[1]!.group.clone();
+    this.half.scale.setScalar(0.7);
+    this.group.add(this.half);
   }
 
-  update(enemies: readonly EnemyState[], isDry: (id: number) => boolean, isHeld: (id: number) => boolean, dt: number, time: number): void {
+  /** Sends the apple's other half out from the bell and back into it. */
+  split(x: number, y: number, z: number): void {
+    this.halfAt = { x, y, z, t: 0, life: 0.42 };
+  }
+
+  update(enemies: readonly EnemyState[], isGold: (id: number) => boolean, isDry: (id: number) => boolean, isHeld: (id: number) => boolean, dt: number, time: number): void {
     this.lights.length = 0;
+    const h = this.halfAt;
+    h.t = Math.min(1, h.t + dt / h.life);
+    this.half.visible = h.t < 1;
+    const out = Math.sin(h.t * Math.PI);
+    this.half.position.set(h.x + out * 0.9, h.y + out * 0.55, h.z + 0.4 + out * 1.1);
+    this.half.rotation.set(h.t * 7, h.t * 5, 0);
     const seen = new Set<number>();
     for (const e of enemies) {
       const it = this.items[e.id - 1];
@@ -58,15 +87,21 @@ export class Items {
       const held = isHeld(e.id);
       const want = dry ? 0.02 : held ? 2.2 : 0.8 + 0.08 * Math.sin(time * 2.2 + e.id);
       it.glow += (want + e.hitFlash * 0.5 - it.glow) * (1 - Math.exp(-dt * (dry ? 6 : 10)));
+      it.gold += ((isGold(e.id) ? 1 : 0) - it.gold) * (1 - Math.exp(-dt * 6));
       it.group.visible = true;
       it.group.position.set(e.x, e.y, e.z);
       it.group.rotation.set(e.tiltX, e.rotY, e.tiltZ);
       const b = it.born;
       it.group.scale.setScalar(b < 1 ? b * (1 + 0.5 * Math.sin(b * Math.PI)) : 1);
       for (const { m, base } of it.mats) {
-        m.emissive.copy(base).multiplyScalar(it.glow * 0.42);
+        // Bronze takes over the surface; the toy's own colour still burns underneath. Eyes stay dark.
+        const g = base.r + base.g + base.b < 0.05 ? 0 : it.gold;
+        m.metalness = 0.85 * g;
+        m.roughness = 0.28 - 0.1 * g;
+        m.envMapIntensity = 0.7 + 0.9 * g;
+        m.emissive.copy(base).multiplyScalar(it.glow * (0.42 - 0.2 * g));
         // Bone dry: chalky and dull
-        m.color.copy(base).multiplyScalar(0.45 + 0.55 * Math.min(1, it.glow * 1.3));
+        m.color.copy(base).lerp(BRONZE, g * 0.72).multiplyScalar(0.45 + 0.55 * Math.min(1, it.glow * 1.3));
         m.clearcoat = 0.7 * Math.min(1, it.glow * 1.5);
       }
       this.lights.push({ x: e.x, y: e.y + 0.15, z: e.z, color: it.color, power: it.glow });

@@ -224,6 +224,19 @@ export class LaunchSound {
     this.tone(180, 45, 0.25 + 0.4 * k, 0.35 + 0.3 * k);
   }
 
+  /** A gilded toy doing its thing: a bright little double chime. */
+  power(): void {
+    this.tone(NOTES[7]!, NOTES[7]!, 0.09, 0.5, 0, 0.5);
+    this.tone(NOTES[8]! * 1.5, NOTES[8]! * 1.5, 0.05, 0.7, 0.07, 0.6);
+  }
+
+  /** Out of the bronze, shining. */
+  gilded(): void {
+    [0, 2, 4, 5, 7].forEach((n, i) => {
+      for (const [ratio, amp, decay] of PARTIALS) this.tone(NOTES[n]! * ratio, NOTES[n]! * ratio, amp * 0.22, decay, i * 0.09, 0.6);
+    });
+  }
+
   /** Something new bobs up. */
   pop(count: number): void {
     const f = NOTES[Math.min(NOTES.length - 1, count + 1)]!;

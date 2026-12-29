@@ -44,6 +44,11 @@ export interface LaunchEvents {
   spawned: Array<{ id: number; x: number; z: number }>;
   /** Water thrown over a hot bell. */
   cooled: Array<{ bell: number; x: number; z: number; loss: number }>;
+  /** A gilded toy just did its thing. */
+  powers: Array<{ id: number; x: number; y: number; z: number; bell: number }>;
+  /** Going into the bronze, and coming out of it. */
+  dipped: { x: number; z: number } | null;
+  gilded: number | null;
   /** The stored-up energy was let go. */
   wave: boolean;
   /** Dry, hot things that just got wet again. */
@@ -162,6 +167,12 @@ const VOLLEY_GAP_S = 0.13;
 /** From red hot to a puddle. */
 export const MELT_S = 2.8;
 /** How far the pool drops once every bell has boiled it. */
+/** The toys by number, in the order they join. */
+export const TOY = { duck: 1, apple: 2, ball: 3, star: 4, boat: 5, fish: 6 } as const;
+const STAR_TIME = 1.7;
+const TOW_R = 2.7;
+/** From tapping a toy to having it back, gilded. */
+export const DIP_S = 2.7;
 const BOILED_LEVEL = -0.42;
 
 export class LaunchSim {
@@ -206,6 +217,14 @@ export class LaunchSim {
   private readonly dry = new Set<number>();
   private readonly lastH = new Map<number, number>();
   private volleyBell = -1;
+  /** Toys dipped in bronze, kept for the whole run. */
+  readonly gilded = new Set<number>();
+  /** Second hits on their way from a split apple. */
+  private readonly echoes: Array<{ id: number; bell: number; left: number; n: number }> = [];
+  /** Beach ball on its second leg. */
+  private rebound = false;
+  /** The choice between rounds: toys on show, and the one picked. */
+  showing: { ids: number[]; picked: number; t: number; wet: boolean } | null = null;
   private volleyLeft = 0;
   /** Where the big wave started. */
   waveX = 0;
@@ -219,7 +238,7 @@ export class LaunchSim {
   }
 
   static noEvents(): LaunchEvents {
-    return { pressed: false, erupted: null, rings: [], quenched: [], splashes: [], skips: 0, knocks: 0, frozen: [], crack: 0, batted: [], melted: [], spawned: [], cooled: [], wave: false };
+    return { pressed: false, erupted: null, rings: [], quenched: [], splashes: [], skips: 0, knocks: 0, frozen: [], crack: 0, batted: [], melted: [], spawned: [], cooled: [], powers: [], dipped: null, gilded: null, wave: false };
   }
 
   /** Bells hung this round, melted or not. */
@@ -249,6 +268,9 @@ export class LaunchSim {
     this.fires = 1;
     this.toSpawn = 0;
     this.volleyBell = -1;
+    this.echoes.length = 0;
+    this.rebound = false;
+    this.showing = null;
     this.waves = 0;
     this.waveR = 0;
     this.tremble = 0;
@@ -267,6 +289,71 @@ export class LaunchSim {
     this.lastH.clear();
     Object.assign(this.press, { active: false, charge: 0, held: 0 });
     this.field.clear();
+  }
+
+  /** Up to three toys worth dipping: not gilded yet, and in the next round's set. */
+  offer(pick: () => number = Math.random): number[] {
+    const next = ROUNDS[Math.min(this.round + 1, ROUNDS.length - 1)]!.need;
+    const ids: number[] = [];
+    for (let id = 1; id <= next; id++) if (!this.gilded.has(id)) ids.push(id);
+    while (ids.length > 3) ids.splice(Math.floor(pick() * ids.length), 1);
+    return ids;
+  }
+
+  show(ids: number[]): void {
+    this.links.length = 0;
+    this.firing = false;
+    this.inbound.clear();
+    this.dry.clear();
+    this.showing = { ids, picked: -1, t: 0, wet: false };
+    this.state.enemies = ids.map((id, i) => ({ ...floater(id, (i - (ids.length - 1) / 2) * 1.6, 0.4), y: -1 }));
+  }
+
+  dip(id: number): boolean {
+    const s = this.showing;
+    if (!s || s.picked >= 0 || s.t < 0.5 || !s.ids.includes(id)) return false;
+    s.picked = id;
+    s.t = 0;
+    return true;
+  }
+
+  private stepShow(dt: number, ev: LaunchEvents): void {
+    const s = this.showing!;
+    s.t += dt;
+    const ease = (k: number): number => Math.min(1, dt * k);
+    this.state.enemies.forEach((e, i) => {
+      e.hitFlash = Math.max(0, e.hitFlash - dt * 2);
+      if (s.picked < 0) {
+        const up = s.t > i * 0.14;
+        e.y += ((up ? 0.62 + Math.sin(this.time * 2 + i) * 0.05 : -1) - e.y) * ease(5);
+        e.rotY = -0.35 + Math.sin(this.time * 1.1 + i) * 0.45; // turn a little, never edge-on
+        return;
+      }
+      if (e.id !== s.picked) {
+        e.y += (-1.6 - e.y) * ease(3);
+        return;
+      }
+      e.x += (0 - e.x) * ease(6);
+      // Up for a breath, down into the bronze, and out again
+      const goal = s.t < 0.45 ? 1.7 : s.t < 1.15 ? -1.1 : 1.35;
+      e.y += (goal - e.y) * ease(s.t < 0.45 ? 7 : s.t < 1.15 ? 9 : 5);
+      e.rotY += dt * (s.t < 1.15 ? 2 : 5 * Math.max(0.15, 2.2 - s.t));
+      if (!s.wet && s.t > 0.45 && e.y < this.level + 0.1) {
+        s.wet = true;
+        this.field.injectRadialImpulse(e.x, e.z, -0.5, 0.8);
+        ev.dipped = { x: e.x, z: e.z };
+      }
+      if (s.t >= 1.15 && !this.gilded.has(e.id)) {
+        this.gilded.add(e.id);
+        e.hitFlash = 1;
+        this.field.injectRadialImpulse(e.x, e.z, 0.7, 0.8);
+        ev.gilded = e.id;
+      }
+    });
+  }
+
+  private power(e: EnemyState, ev: LaunchEvents, bell = -1): void {
+    ev.powers.push({ id: e.id, x: e.x, y: e.y, z: e.z, bell });
   }
 
   /** The whole set is in the pool. */
@@ -407,6 +494,14 @@ export class LaunchSim {
     this.stepLinks(dt, ev);
     this.stepMelt(dt);
 
+    if (this.showing) {
+      this.stepShow(dt, ev);
+      for (const b of state.bells) this.stepBell(b, dt);
+      field.step(dt, false);
+      return;
+    }
+    this.stepEchoes(dt, ev);
+
     let { x, z } = input;
     const r = Math.hypot(x, z);
     const lim = 4.6;
@@ -465,7 +560,7 @@ export class LaunchSim {
     const e = this.state.enemies.find((o) => o.id === id);
     if (!e || !this.tappable(e)) return;
     this.links.push(id);
-    this.linkLeft = LINK_S;
+    this.linkLeft = LINK_S * (this.gilded.has(TOY.star) && this.state.enemies.length >= TOY.star ? STAR_TIME : 1);
     e.vx = e.vy = e.vz = 0;
     e.hitFlash = 1;
     ev.frozen.push({ id, count: this.links.length });
@@ -516,11 +611,22 @@ export class LaunchSim {
     const q = press.charge;
     const crest = q > CREST;
     let hit = 0;
+    const caught = (e: EnemyState): boolean =>
+      Math.hypot(e.x - press.x, e.z - press.z) <= SWELL_R && e.y <= 1.6 + q && !this.inbound.has(e.id) && !this.links.includes(e.id);
+    const boat = this.gilded.has(TOY.boat) ? state.enemies.find((e) => e.id === TOY.boat && caught(e)) : undefined;
+    const lifted = state.enemies.filter(caught);
     for (const e of state.enemies) {
       const dx = e.x - press.x;
       const dz = e.z - press.z;
-      const d = Math.hypot(dx, dz);
-      if (d > SWELL_R || e.y > 1.6 + q || this.inbound.has(e.id) || this.links.includes(e.id)) continue;
+      const d = Math.min(SWELL_R, Math.hypot(dx, dz));
+      if (!lifted.includes(e)) {
+        if (e.airborne || this.links.includes(e.id)) continue;
+        // The gilded boat brings its neighbours up with it, and the gilded fish needs no asking
+        const towed = boat && Math.hypot(e.x - boat.x, e.z - boat.z) < TOW_R;
+        const leaps = e.id === TOY.fish && this.gilded.has(TOY.fish) && lifted.length > 0 && q > 0.25;
+        if (!towed && !leaps) continue;
+        this.power(towed && !leaps ? boat : e, ev);
+      }
       hit++;
       // On the crest they rise high and close together; off it they scatter low
       const loose = (1 - q) * 3.2 + 0.25;
@@ -570,6 +676,17 @@ export class LaunchSim {
     for (let m = 0; m < 3; m++) e.mineAngles[m] = (e.mineAngles[m] ?? 0) + (e.airborne ? 7 : 1.1) * dt;
 
     this.gather(e, dt);
+    const tug = this.gilded.has(TOY.boat) && e.id !== TOY.boat && !e.airborne ? this.state.enemies.find((o) => o.id === TOY.boat && !o.airborne) : undefined;
+    if (tug) {
+      // Toys fall in behind the gilded boat
+      const dx = tug.x - e.x;
+      const dz = tug.z - e.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1.05 && d < TOW_R) {
+        e.vx += (dx / d) * 1.5 * dt;
+        e.vz += (dz / d) * 1.5 * dt;
+      }
+    }
     if (!e.airborne) {
       const h = field.sampleHeight(e.x, e.z);
       const g = field.sampleGradient(e.x, e.z);
@@ -688,21 +805,18 @@ export class LaunchSim {
     }
   }
 
-  private ring(e: EnemyState, index: number, ev: LaunchEvents): void {
+  /** Everything a hit does to the bell and the round, whoever or whatever made it. */
+  private strike(id: number, index: number, n: number, speed: number, ev: LaunchEvents, extra: boolean): void {
     const bell = this.state.bells[index]!;
     const b = getBellBodyPos(bell);
-    const speed = Math.hypot(e.vx, e.vy, e.vz);
     this.chain++;
-    this.inbound.delete(e.id);
     this.fires = Math.min(this.need, this.fires + 1);
     if (this.state.enemies.length + this.toSpawn < this.need) {
       if (this.toSpawn++ === 0) this.spawnIn = 0.45;
     }
     // Bigger volleys hit hotter
-    const n = this.volleyOf.get(e.id) ?? 1;
-    this.volleyOf.delete(e.id);
     this.heat[index] = Math.max(this.heat[index]!, Math.min(HOT, this.heat[index]! + (HOT / (this.need - 1)) * (1 + 0.15 * (n - 1))));
-    if (index === this.volleyBell && n >= this.need && this.volleyLeft > 0) {
+    if (!extra && index === this.volleyBell && n >= this.need && this.volleyLeft > 0) {
       // Each shot of the full chain drives it further, and the last one breaks it
       this.volleyLeft--;
       this.heat[index] = this.volleyLeft === 0 ? 1 : Math.max(this.heat[index]!, HOT + 0.02);
@@ -713,11 +827,53 @@ export class LaunchSim {
       // Anything still on its way there is free to be tapped again
       this.inbound.clear();
     }
-    this.bellRest.set(e.id, 0.5);
-    this.dry.add(e.id);
     bell.angVel = Math.min(5.5, 1.8 + speed * 0.35); // positive swings away from the pool
     bell.hitFlash = 1;
-    ev.rings.push({ x: b.x, y: b.y, z: b.z, bell: index, id: e.id, chain: this.chain, speed });
+    ev.rings.push({ x: b.x, y: b.y, z: b.z, bell: index, id, chain: this.chain, speed });
+  }
+
+  private stepEchoes(dt: number, ev: LaunchEvents): void {
+    for (let i = this.echoes.length - 1; i >= 0; i--) {
+      const o = this.echoes[i]!;
+      if ((o.left -= dt) > 0) continue;
+      this.echoes.splice(i, 1);
+      if (this.heat[o.bell]! < 1) this.strike(o.id, o.bell, o.n, 6, ev, true);
+    }
+  }
+
+  private ring(e: EnemyState, index: number, ev: LaunchEvents): void {
+    const bell = this.state.bells[index]!;
+    const b = getBellBodyPos(bell);
+    const speed = Math.hypot(e.vx, e.vy, e.vz);
+    this.inbound.delete(e.id);
+    const n = this.volleyOf.get(e.id) ?? 1;
+    this.volleyOf.delete(e.id);
+    const second = e.id === TOY.ball && this.rebound;
+    this.strike(e.id, index, n, speed, ev, second);
+    if (e.id === TOY.apple && this.gilded.has(TOY.apple) && this.heat[index]! < 1) {
+      this.echoes.push({ id: e.id, bell: index, left: 0.42, n });
+      this.power(e, ev, index);
+    }
+    if (e.id === TOY.ball && this.gilded.has(TOY.ball)) {
+      const solid = this.bells();
+      const next = solid.filter((o) => o.id !== index).sort((p, q) => this.heat[q.id]! - this.heat[p.id]!)[0] ?? solid[0];
+      this.rebound = !second && next !== undefined;
+      if (this.rebound && next) {
+        // Straight on to the next bell, or up and back down onto the only one
+        const same = next.id === index;
+        const t = same ? 0.95 : flightTime(e, next);
+        if (same) Object.assign(e, { vx: 0, vz: 0, vy: 0.5 * GRAVITY * t });
+        else Object.assign(e, shotAtBell(e, next));
+        this.inbound.set(e.id, { bell: next.id, left: t });
+        this.volleyOf.set(e.id, n);
+        this.bellRest.set(e.id, same ? t * 0.9 : 0.25);
+        this.power(e, ev, next.id);
+        return;
+      }
+    }
+    this.bellRest.set(e.id, 0.5);
+    if (e.id === TOY.duck && this.gilded.has(TOY.duck)) this.power(e, ev);
+    else this.dry.add(e.id);
     // Bounce high, back over the pool: an invitation to catch it
     const r = Math.hypot(bell.x, bell.z);
     e.vx = (-bell.x / r) * 3.1 + (e.x - b.x) * 0.5;
