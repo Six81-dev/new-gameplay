@@ -8,7 +8,8 @@ import { createRenderEngine } from '../rendering/renderEngine';
 import { RenderInterpolator } from '../rendering/renderInterpolator';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 import { WORLD_CONSTANTS } from '../sim/types';
-import { FIRES, GRAVITY, LaunchSim, makeBells, predict, shotFor, type Shot } from './launchSim';
+import { FIRES, GRAVITY, LaunchSim, MAX_LINK, makeBells, predict, shotFor, type Shot } from './launchSim';
+import { HotBell, Lightning, Molten, Steam } from './forgeVfx';
 import { LaunchSound } from './launchSound';
 
 const DT = WORLD_CONSTANTS.FIXED_DT;
@@ -71,10 +72,15 @@ const SKIES = [
 const sky = { clouds: SKIES[0].clouds as number };
 let round = 0;
 
-// Brazier order: the pair beside the bell first, then outwards
-const FIRE_ORDER = [2, 3, 1, 4, 0, 5];
 const FIRE_DEG = [-112, -50, -17, 17, 50, 112];
 const flames = [0, 0, 0, 0, 0, 0];
+let flare = 0;
+const bolts = new Lightning();
+const molten = new Molten();
+const steam = new Steam();
+const hotBells: HotBell[] = [];
+const steamTint = new THREE.Color();
+let water: THREE.Object3D | undefined;
 const sideBells: THREE.Object3D[] = [];
 
 const engine = createRenderEngine(canvas, {
@@ -101,6 +107,8 @@ const engine = createRenderEngine(canvas, {
     for (const o of drop) o.removeFromParent();
     opaqueScene.traverse((o) => {
       if (/^BellAnchor_[12]_/.test(o.name)) sideBells.push(o);
+      const p = /^BellPivot_(\d)$/.exec(o.name);
+      if (p) hotBells[Number(p[1])] = new HotBell(o);
       const b = /^PerimeterBrazier_(\d)$/.exec(o.name);
       if (b) {
         const a = (FIRE_DEG[Number(b[1])]! * Math.PI) / 180;
@@ -109,7 +117,10 @@ const engine = createRenderEngine(canvas, {
       }
     });
     for (const o of sideBells) o.visible = false;
-    waterVfxScene.add(dots);
+    // Lights belong with the stone and metal they fall on
+    opaqueScene.add(molten.mesh, molten.light, bolts.light);
+    waterVfxScene.add(dots, bolts.group, steam.mesh);
+    water = waterVfxScene.getObjectByName('BasinWaterSurface');
   },
 });
 
@@ -147,8 +158,8 @@ function flyingAt(sx: number, sy: number): number | undefined {
 
 /** The glowing bell, once the water is shaking hard enough. */
 function onReadyBell(sx: number, sy: number): boolean {
-  if (!sim.ready()) return false;
-  const b = state.bells[0]!;
+  const b = sim.bells()[0];
+  if (!sim.ready() || !b) return false;
   const p = engine.projectWorldToScreen(b.x, b.y - 1.45, b.z);
   return Math.hypot(p.x - sx, p.y - sy) < Math.max(80, Math.min(window.innerWidth, window.innerHeight) * 0.2);
 }
@@ -199,7 +210,11 @@ muteBtn.addEventListener('click', () => {
 });
 resetBtn.addEventListener('click', () => {
   sim.reset(round);
+  molten.clear();
+  steam.clear();
+  bolts.clear();
   finale = 0;
+  flash.classList.remove('on');
   interp.reset();
   engine.clearVfx();
 });
@@ -213,8 +228,9 @@ document.addEventListener('visibilitychange', () => {
 const LESSONS = [
   'Hold one of them, then let go',
   'A gold arc means it will hit the bell',
-  'Tap it in the air to hit it again',
-  'Keep them in the air',
+  'Tap it in the air',
+  'Tap more to chain the lightning',
+  'Every strike heats the bell',
 ];
 let lesson = 0;
 let lessonFor = Infinity;
@@ -226,7 +242,7 @@ function say(text: string, seconds = Infinity): void {
 function learned(step: number): void {
   if (step !== lesson) return;
   lesson++;
-  say(LESSONS[lesson] ?? '', lesson === 3 ? 6 : Infinity);
+  say(LESSONS[lesson] ?? '', lesson === 4 ? 6 : Infinity);
 }
 
 let resizeNeeded = true;
@@ -237,8 +253,6 @@ let slow = 1;
 let slowFor = 0;
 let streakFor = 0;
 let finale = 0;
-let wait = 0;
-let nextBurst = 0;
 let aimedBell = -1;
 let best = 0;
 let runBest = 0;
@@ -282,8 +296,9 @@ function drawAim(): void {
     aimedBell = onto;
     if (onto >= 0) sound.align(sim.chain);
   }
-  state.bells.forEach((b, i) => { b.nextInTriad = i === onto || (i === 0 && sim.ready()); });
-  const target = state.bells[onto];
+  const target = bells[onto];
+  const call = sim.ready() ? bells[0] : undefined;
+  for (const b of state.bells) b.nextInTriad = b === target || b === call;
   markEl.classList.toggle('on', target !== undefined);
   if (target) {
     const p = engine.projectWorldToScreen(target.x, target.y - 1.45, target.z);
@@ -300,55 +315,108 @@ function sparks(x: number, y: number, z: number, power = 1.4): void {
   }
 }
 
-/** All six fires lit: everything goes up, then the evening moves on. */
+/** Heat, meltdown and steam. */
+let pour = 0;
+let simmer = 0;
+function runForge(real: number, dt: number): void {
+  const total = sim.totalHeat();
+  flare *= Math.exp(-real * 3.2);
+  // A small pilot at first; every strike feeds the fires
+  flames.forEach((f, i) => {
+    const goal = 0.22 + 1.75 * total + flare * (0.3 + 0.5 * total) + 0.06 * Math.sin(time * 3 + i * 2);
+    flames[i] = f + (goal - f) * (1 - Math.exp(-real * 7));
+  });
+
+  let glow = 0;
+  let hot: { x: number; y: number; z: number } | undefined;
+  let melting = false;
+  for (const b of sim.hung()) {
+    const h = sim.heat[b.id]!;
+    const k = sim.melt[b.id]!;
+    hotBells[b.id]?.update(h, k, time, b.hitFlash);
+    const g = h * h * (1 - k) + (k > 0 && k < 1 ? 0.5 : 0);
+    if (g > glow) { glow = g; hot = { x: b.x * 0.9, y: b.y - 2.7 - k, z: b.z * 0.8 }; }
+    if (k <= 0 || k >= 1) continue;
+    melting = true;
+    pour -= dt;
+    while (pour <= 0) {
+      pour += 0.026;
+      const r = Math.hypot(b.x, b.z);
+      const end = 3.9 + Math.random() * 0.8;
+      const j = (): number => (Math.random() - 0.5) * 0.4;
+      // Thin strings first, then the heavy bulk of it
+      const size = 0.05 + 0.1 * Math.sin(Math.PI * Math.min(1, k * 1.05)) * (0.6 + Math.random() * 0.6);
+      molten.pour({ x: b.x + j(), y: b.y - 1.5 - 0.5 * k + j() * 0.5, z: b.z + j() * 0.6 + 0.2 }, { x: (b.x / r) * end + j() * 2, y: 0, z: (b.z / r) * end }, size);
+    }
+  }
+  molten.update(dt, sim.level);
+  molten.light.intensity += (glow * 26 - molten.light.intensity) * (1 - Math.exp(-real * 8));
+  if (hot) molten.light.position.set(hot.x, hot.y, hot.z);
+
+  const field = getWaveField(state);
+  for (const h of molten.hits) {
+    field.injectRadialImpulse(h.x, h.z, -0.1 - h.size * 0.9, 0.4);
+    if (Math.random() < 0.75) steam.puff(h.x, sim.level + 0.1, h.z, 0.55 + h.size * 4, 2.1, 0.5, 2.6);
+    if (Math.random() < 0.3) sound.hiss(h.size * 3);
+    if (Math.random() < 0.1) state.events.cameraTraumaAdd += 0.05;
+  }
+  // The pool itself comes to the boil: wisps while the bells are hot, thick clouds as they go in
+  const boil = Math.max(melting ? 1 : 0, Math.min(1, -sim.level * 3), Math.max(0, total - 0.55) * 0.35);
+  simmer += real * boil * 24;
+  while (simmer > 1) {
+    simmer -= 1;
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random()) * 4.4;
+    const x = Math.cos(a) * r;
+    const z = Math.min(2.4, Math.sin(a) * r); // not right in front of the lens
+    steam.puff(x, sim.level + 0.05, z, 0.9 + boil * 0.8, 0.7 + boil * 0.8, 0.12 + 0.24 * boil, 2.6);
+    if (melting) field.injectRadialImpulse(x, z, 0.05, 0.35);
+  }
+  if (water) water.position.y = sim.level;
+  const k = SKIES[round % SKIES.length]!;
+  steamTint.set(k.horizon).lerp(new THREE.Color(1, 1, 1), 0.55).multiplyScalar(k === SKIES[1] ? 0.6 : 0.95);
+  steam.update(dt, engine.camera, steamTint, glow * 0.6);
+}
+
+/** Every bell gone: let the steam have its moment, then the evening moves on. */
 function runFinale(real: number): void {
   if (finale === 0) {
-    // The evening moves on after a wave, but never cuts a run short or wastes a full charge
-    if (sim.waves === 0 || sim.waveR > 0 || sim.fires >= FIRES || sim.chain > 0 || sim.inAir() > 0) return;
-    if ((wait += real) < 0.4) return;
-    wait = 0;
+    if (!sim.done()) return;
     finale = 0.0001;
     pointer.down = false;
     say(runBest > 1 ? `${runBest} in a row!` : '');
     runBest = 0;
-    sim.finale();
-    sound.finale();
-    nextBurst = 0;
     return;
   }
   const before = finale;
   finale += real;
-  if (finale < 3.3 && finale > nextBurst) {
-    nextBurst = finale + 0.16;
-    const k = Math.floor(finale / 0.16);
-    const a = k * 2.4;
-    state.events.spikes.push({ x: Math.cos(a) * 2.9, z: Math.sin(a) * 2.9, strength: 1.1, deadCenter: true } as (typeof state.events.spikes)[number]);
-    sparks(Math.cos(a * 1.3) * 3.4, 3.6 + (k % 4) * 0.8, -3.4 + Math.sin(a) * 1.6, 1.8);
-    state.events.cameraTraumaAdd += 0.12;
-    const b = sim.bells()[k % sim.bells().length]!;
-    b.hitFlash = 1;
-    b.angVel += 1.6;
-    engine.processSimEvents(state);
-    state.events.spikes.length = 0;
-    state.events.sparkBursts.length = 0;
-    state.events.cameraTraumaAdd = 0;
-  }
-  if (before < 3.4 && finale >= 3.4) flash.classList.add('on');
-  if (before < 3.75 && finale >= 3.75) {
-    // Behind the flash: new light, new bells, fires out
+  if (before < 1.9 && finale >= 1.9) flash.classList.add('on');
+  if (before < 2.25 && finale >= 2.25) {
+    // Behind the flash: new light, new bells, a full pool
     round++;
     sim.reset(round);
     interp.reset();
     engine.clearVfx();
-    flames.fill(0);
+    molten.clear();
+    steam.clear();
+    bolts.clear();
     for (const o of sideBells) o.visible = true;
     engine.setMood('twilight');
   }
-  if (finale >= 4.0) {
+  if (finale >= 2.5) {
     flash.classList.remove('on');
     finale = 0;
-    say(round === 1 ? 'Now there are three bells' : 'Shake the water again', 5);
+    say(round === 1 ? 'Three bells to melt' : 'Melt them again', 5);
   }
+}
+
+function banner(text: string, at: { x: number; y: number; z: number }, seconds: number): void {
+  const p = engine.projectWorldToScreen(at.x, at.y, at.z);
+  streakEl.textContent = text;
+  streakEl.style.left = `${Math.max(90, Math.min(window.innerWidth - 90, p.x))}px`;
+  streakEl.style.top = `${Math.max(110, p.y - 30)}px`;
+  streakEl.classList.add('on');
+  streakFor = seconds;
 }
 
 function handleEvents(): void {
@@ -364,11 +432,41 @@ function handleEvents(): void {
     out.cameraTraumaAdd += 0.1 + power * 0.28;
     if (hit > 0) learned(0);
   }
-  for (const id of ev.batted) {
-    sound.catch();
+  for (const f of ev.frozen) {
+    sound.zap(f.count);
     learned(2);
-    const e = state.enemies.find((o) => o.id === id);
-    if (e) sparks(e.x, e.y, e.z, 0.5);
+    if (f.count > 1) learned(3);
+    const e = state.enemies.find((o) => o.id === f.id);
+    if (!e) continue;
+    sparks(e.x, e.y, e.z, 0.6);
+    // Down from the sky for the first, across from the last one for the rest
+    if (f.count === 1) bolts.strike({ x: e.x + 0.7, y: e.y + 4, z: e.z - 1.2 }, e, 0.9, 0.2);
+    out.cameraTraumaAdd += 0.06 * f.count;
+    if (f.count > 1) banner(f.count === MAX_LINK ? 'Full chain!' : `${f.count} linked`, e, 0.8);
+  }
+  if (ev.crack > 0) {
+    sound.crack(ev.crack);
+    out.cameraTraumaAdd += 0.08 + ev.crack * 0.09;
+    if (ev.crack >= 3) cam.kick = 0.2 * ev.crack;
+    for (const id of sim.links) {
+      const e = state.enemies.find((o) => o.id === id);
+      if (e && ev.crack > 1) sparks(e.x, e.y, e.z, 1.2);
+    }
+  }
+  for (const s of ev.batted) {
+    sound.catch();
+    const e = state.enemies.find((o) => o.id === s.id);
+    const b = state.bells[s.bell]!;
+    if (e) bolts.strike(e, { x: b.x, y: b.y - 1.2, z: b.z }, 0.8, 0.18);
+  }
+  for (const id of ev.melted) {
+    const b = state.bells[id]!;
+    sound.melt();
+    out.cameraTraumaAdd += 0.5;
+    slow = calm ? 0.8 : 0.35;
+    slowFor = 0.7;
+    say('');
+    sparks(b.x, b.y - 1.2, b.z + 0.4, 2);
   }
   if (ev.wave) {
     sound.wave();
@@ -377,8 +475,11 @@ function handleEvents(): void {
     out.cameraTraumaAdd += 0.6;
     state.triadShockwaveTimer = 1;
     state.triadShockwaveRadius = 0.3;
-    state.bells[0]!.hitFlash = 1;
-    state.bells[0]!.angVel = 3;
+    const b = sim.bells()[0];
+    if (b) {
+      b.hitFlash = 1;
+      b.angVel = 3;
+    }
     hang = 2.6;
   }
   for (const j of ev.joined) {
@@ -388,6 +489,7 @@ function handleEvents(): void {
   for (const r of ev.rings) {
     sound.ring(r.chain, r.speed);
     sound.fire();
+    flare = Math.min(1.6, flare + 0.8);
     sparks(r.x, r.y - 0.1, r.z + 0.5);
     state.triadShockwaveTimer = 1;
     state.triadShockwaveRadius = 0.3;
@@ -410,12 +512,7 @@ function handleEvents(): void {
     if (lesson === 0) lesson = 1;
     learned(1);
     if (r.chain > 1) {
-      const p = engine.projectWorldToScreen(r.x, r.y + 1.1, r.z);
-      streakEl.textContent = `${r.chain} in a row`;
-      streakEl.style.left = `${Math.max(90, Math.min(window.innerWidth - 90, p.x))}px`;
-      streakEl.style.top = `${p.y}px`;
-      streakEl.classList.add('on');
-      streakFor = 1.5;
+      banner(`${r.chain} in a row`, { x: r.x, y: r.y + 1.1, z: r.z }, 1.5);
     }
   }
   for (const s of ev.splashes) {
@@ -437,13 +534,16 @@ function frame(now: number): void {
   if (resizeNeeded) {
     resizeNeeded = false;
     engine.resize(window.innerWidth, window.innerHeight);
+    sim.halfWidth = window.innerWidth < window.innerHeight ? 1.9 : 9;
   }
   const real = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
   last = now;
 
   // After the big wave the world slows while everything hangs up there, ripe for rapid fire
   hang = sim.inAir() > 0 || sim.waveR > 0 ? hang - real : 0;
-  if (hang > 0 && hang < 2.2) slow = Math.max(0.5, slow - real * 2.5);
+  // Lightning buys you time to reach for the next one
+  if (sim.links.length > 0 && !sim.firing) slow = Math.max(0.5, slow - real * 6);
+  else if (hang > 0 && hang < 2.2) slow = Math.max(0.5, slow - real * 2.5);
   else if (slowFor > 0) slowFor -= real;
   else slow = Math.min(1, slow + real * 3.5);
   const dt = real * slow;
@@ -477,19 +577,17 @@ function frame(now: number): void {
   // No resetting a good run with a stray tap
   document.body.classList.toggle('busy', sim.inAir() > 0);
   callEl.classList.toggle('on', ready);
-  if (ready) {
-    const b = state.bells[0]!;
+  const b = sim.bells()[0];
+  if (ready && b) {
     const p = engine.projectWorldToScreen(b.x, b.y - 1.45, b.z);
     callEl.style.transform = `translate(${p.x}px, ${p.y}px)`;
   }
 
   runFinale(real);
 
-  // Fires catch, one ring at a time
-  FIRE_ORDER.forEach((b, i) => {
-    const goal = i < sim.fires ? 1 : 0;
-    flames[b]! += (goal - flames[b]!) * (1 - Math.exp(-real * 4));
-  });
+  runForge(real, dt);
+  const linked = sim.links.map((id) => state.enemies.find((e) => e.id === id)!);
+  bolts.update(real, linked);
   for (let i = 0; i < FIRES; i++) pips.children[i]!.classList.toggle('lit', i < sim.fires);
   state.triadShockwaveTimer = Math.max(0, state.triadShockwaveTimer - dt);
   state.triadShockwaveRadius = sim.waveR > 0 ? sim.waveR * 1.2 : state.triadShockwaveRadius + dt * 8;
@@ -519,6 +617,7 @@ function frame(now: number): void {
   let top = 0;
   let side = 0;
   for (const e of state.enemies) if (e.airborne && e.y > top) { top = e.y; side = e.x; }
+  if (sim.links.length > 1) { top = Math.max(top, 2.4); side = 0; } // hold steady while you reach for more
   const aiming = sim.press.active;
   const ease = (rate: number): number => 1 - Math.exp(-real * rate);
   if (!aiming) {

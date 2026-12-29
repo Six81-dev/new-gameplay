@@ -139,6 +139,69 @@ describe('Launch toy', () => {
     expect(together).toBe(state.enemies.length);
   });
 
+  it('links up to five and fires them at the bell one after another', () => {
+    const { state, sim, go } = toy();
+    for (const e of state.enemies) Object.assign(e, { airborne: true, y: 3 + e.id * 0.2, vy: 3 });
+    const counts: number[] = [];
+    const shots: number[] = [];
+    let crack = 0;
+    let rings = 0;
+    const at: number[] = [];
+    for (let i = 0; i < 260; i++) {
+      go(false, 0, 0, i % 8 === 0 && i < 40 ? i / 8 + 1 : undefined);
+      counts.push(...sim.events.frozen.map((f) => f.count));
+      if (sim.events.batted.length) at.push(i);
+      shots.push(...sim.events.batted.map((b) => b.id));
+      crack = Math.max(crack, sim.events.crack);
+      rings += sim.events.rings.length;
+    }
+    expect(counts).toEqual([1, 2, 3, 4, 5]);
+    expect(crack).toBe(5);
+    expect(shots).toEqual([1, 2, 3, 4, 5]);
+    expect(new Set(at).size).toBe(5);
+    expect(rings).toBeGreaterThanOrEqual(5);
+  });
+
+  it('freezes a tapped floater, then lets it go on its own', () => {
+    const { state, sim, go } = toy();
+    const e = state.enemies[0]!;
+    Object.assign(e, { airborne: true, y: 3, vy: -2 });
+    go(false, 0, 0, 1);
+    const y = e.y;
+    for (let i = 0; i < 6; i++) go(false);
+    expect(e.y).toBe(y);
+    let rang = false;
+    for (let i = 0; i < 120; i++) { go(false); rang ||= sim.events.rings.length > 0; }
+    expect(rang).toBe(true);
+  });
+
+  it('heats the bell with every strike until it melts and boils the pool down', () => {
+    const { state, sim, go } = toy();
+    let strikes = 0;
+    let last = 0;
+    let melted = 0;
+    const e = state.enemies[0]!;
+    Object.assign(e, { airborne: true, y: 3, vy: 2 });
+    for (let i = 0; i < 60 * 90 && !sim.done(); i++) {
+      const c = state.enemies.find((o) => sim.tappable(o) && o.vy < 0);
+      go(false, 0, 0, c?.id);
+      strikes += sim.events.rings.length;
+      melted += sim.events.melted.length;
+      expect(sim.heat[0]!).toBeGreaterThanOrEqual(last);
+      last = sim.heat[0]!;
+    }
+    console.log('strikes to melt', strikes);
+    expect(melted).toBe(1);
+    expect(strikes).toBeGreaterThan(9);
+    expect(strikes).toBeLessThan(20);
+    expect(sim.bells().length).toBe(0);
+    for (let i = 0; i < 240; i++) go(false, 0, 0, 1);
+    expect(sim.level).toBeLessThan(-0.3);
+    sim.reset(1);
+    expect(sim.level).toBe(0);
+    expect(sim.bells().length).toBe(3);
+  }, 30_000);
+
   it('ends the run once everything is back in the water', () => {
     const { state, sim, go } = toy();
     Object.assign(state.enemies[0]!, { airborne: true, y: 3, vy: 2 });
@@ -157,7 +220,7 @@ describe('Launch toy', () => {
     let z = 0;
     for (let i = 0; i < 60 * 30; i++) {
       if (i % 50 === 0) { x = rnd() * 6 - 3; z = rnd() * 6 - 3; }
-      if (i % 700 === 0) sim.finale();
+      if (i % 700 === 0) { sim.fires = FIRES; sim.release(); }
       go(i % 50 < 35, x, z);
       for (const e of state.enemies) expect(Number.isFinite(e.x + e.y + e.z)).toBe(true);
     }

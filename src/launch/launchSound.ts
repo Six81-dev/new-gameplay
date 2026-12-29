@@ -209,6 +209,33 @@ export class LaunchSound {
     this.tone(f, f, 0.05, 0.16, 0, 0.3);
   }
 
+  /** One more thing caught in the lightning: a crackle that climbs. */
+  zap(count: number): void {
+    const f = NOTES[Math.min(NOTES.length - 1, count + 1)]!;
+    this.burst(7000, 2600, 0.22, 0.09, 0.25);
+    this.tone(f * 3, f, 0.05, 0.16, 0, 0.3, 'sawtooth');
+    this.tone(f, f, 0.14, 0.3, 0, 0.4);
+  }
+
+  /** The chain lets go. */
+  crack(count: number): void {
+    const k = Math.min(1, count / 5);
+    this.burst(9000, 700, 0.3 + 0.45 * k, 0.14 + 0.2 * k, 0.6);
+    this.tone(180, 45, 0.25 + 0.4 * k, 0.35 + 0.3 * k);
+  }
+
+  /** Hot metal meeting water. */
+  hiss(size: number): void {
+    this.burst(6500, 1900, 0.06 + 0.2 * size, 0.35 + 1.5 * size, 0.35);
+  }
+
+  /** The bell gives way: its own note, sinking. */
+  melt(): void {
+    this.tone(NOTES[0]!, NOTES[0]! / 2, 0.22, 3.2, 0, 0.7);
+    this.tone(NOTES[3]!, NOTES[3]! / 2, 0.12, 3.0, 0.05, 0.7);
+    this.tone(70, 38, 0.4, 2.4);
+  }
+
   catch(): void {
     this.tone(240, 520, 0.2, 0.2);
     this.burst(900, 2600, 0.12, 0.25);
