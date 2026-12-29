@@ -2,13 +2,13 @@
 
 > *"Meet every wave at its crest."*
 
-**Current Status:** **Playable Build Complete — Verified (Desktop + Phone/Touch + 7-Chapter 3D Explainer Theater, 0 Errors, 30/30 Tests Passing)**
+**Current Status:** **Playable Build Complete — Verified (Desktop + Phone/Touch + 7-Chapter 3D Explainer Theater + Live Graphics Quality Toggle, 0 Errors, 48/48 Tests Passing)**
 
 ### Quick Start
 ```bash
 npm install
 npm run dev       # Start local dev server (http://localhost:5173)
-npm test          # Run 30 deterministic simulation, touch FSM & explainer Vitest tests
+npm test          # Run 48 deterministic simulation, camera, boss, touch FSM & explainer Vitest tests
 npm run build     # Typecheck + production bundle -> dist/
 ```
 
@@ -25,7 +25,8 @@ npm run build     # Typecheck + production bundle -> dist/
   - **`SPACE`** — Trigger a localized `C¹`-smooth `2.6 m` Gaussian vacuum crater implosion (`hCurr` + `hPrev`) without disrupting distant standing waves.
   - **`SHIFT`** *(tap-latch `< 200 ms` or hold `> 200 ms`; mirrors to `Right Shift`)* — Spend earned Resonance Charge on **Oil-Film Tension Overdrive** (`1.8×` wave speed, halved damping, subtle `0.25–0.42` thin-film iridescence).
 - **Visceral Core Loop & Synthesized Craft:** Launch 4 wave-interactive enemy archetypes (*Armored Rammer*, *Counter-Pinger*, *Chain-Mine Cluster*, *Tidal Boss Automaton*) into **6 chain-mounted swinging bronze cathedral bells** staged along a sightline-safe northern horseshoe to complete **`D2 [I] → G2 [IV] → A2 [V]` Triad Mega-Detonations** (`42 ms` hit-stop, HDR clapper sparks, backlit dust plumes, stereo binaural modal Web Audio foley, Style `1×–12×`, Daily Seed Leaderboard).
-- **Full Phone & Tablet Touch Controls ([mobile-controls-spec.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/03-design/mobile-controls-spec.md), 4/4 Approved):** Zero floating D-pad slabs! Direct water conducting with proportional fingertip-occlusion offset (`~11%` basin Z-height), native `160°` signed swirl-to-aim vortices w/ anti-bomb `0.08 s` abort, two-finger opposing inward pinch (`PINCH_DRAIN` safe) + safe-area `[VAC]` / `[OIL]` bronze seals, auto Landscape (`844×390`) + Portrait (`390×844`) aspect-fit framing, Android haptics + iOS visual pop parity, split `Desktop | Touch | All` leaderboards, and a dedicated **Mobile GPU Tier** (`DPR ≤ 1.5`, `1024²` shadows = `0.0225 m/texel` over `23 m` frustum, `PMREM` reflections, `512²` PBR `≤ 96 MB` VRAM, 60 FPS target).
+- **Full Phone & Tablet Touch Controls ([mobile-controls-spec.md](file:///home/antigravity/Six81-dev/new-gameplay/docs/03-design/mobile-controls-spec.md), 4/4 Approved):** Zero floating D-pad slabs! Direct water conducting with proportional fingertip-occlusion offset (`~11%` basin Z-height), native `160°` signed swirl-to-aim vortices w/ anti-bomb `0.08 s` abort, two-finger opposing inward pinch (`PINCH_DRAIN` safe) + safe-area `[VAC]` / `[OIL]` bronze seals, auto Landscape (`844×390`) + Portrait (`390×844`) aspect-fit framing, Android haptics + iOS visual pop parity, split `Desktop | Touch | All` leaderboards, and a dedicated **Mobile GPU Tier** (`DPR ≤ 1.5`, `1024²` shadows = `0.0225 m/texel` over `23 m` frustum, `PMREM` reflections, `256²` hero PBR `≤ 96 MB` VRAM, 60 FPS target).
+- **Live Graphics Quality Toggle (`Balanced` | `High` | `Ultra`):** Switch presets live from the **Title Screen** (`Quality: ...`) or **Pause menu** (persisted in `localStorage`, zero reload, zero GPU texture leaks): **Balanced** (`256px` PBR, `1024` shadows, IBL water, `1.5×` DPR cap, adaptive `QualityGovernor`), **High** (`512px` PBR, `2048` shadows, `16×` N8AO, `2×` DPR cap, adaptive `QualityGovernor`), or **Ultra** (`512px` PBR, `2048²` mobile / `4096²` desktop shadows, live planar mirror water, up to `2.5×` DPR with governor locked off).
 - **100% Procedural AAA Photorealism (60 FPS WebGL2 / Three.js):** Single authoritative `128×128` CPU wave solver (`Δx = 9.375 cm`, zero GPU readback stalls, adaptive CFL substepping), `HalfFloatType` HDR planar reflections, two-layer post-`N8AO` water rendering via `opaqueCopyRT`, physically shaded translucent crown-plumes, linear HDR `Bloom (1.30)` **before** **`AgX + Punchy CDL`**, horological brushed bronze (`anisotropyMap`), dark slate `0.035–0.055` linear floor (`F₀ ≈ 0.004`), 4 dramatic lighting/weather moods, and zero external downloaded assets.
 
 ---

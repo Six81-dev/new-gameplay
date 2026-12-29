@@ -40,7 +40,7 @@ import {
   VignetteEffect,
 } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
-import type { QualityTier } from '../contracts';
+import type { GraphicsQuality, QualityTier } from '../contracts';
 import {
   AgXPunchyCDLEffect,
   GrayscaleAuditEffect,
@@ -180,6 +180,7 @@ export interface PostStack {
   setAoDebug: (enabled: boolean) => void;
   setN8aoEnabled: (enabled: boolean) => void;
   setAoFullRes: (full: boolean) => void;
+  setQualityPreset: (quality: GraphicsQuality) => void;
   setGrayscaleAudit: (enabled: boolean) => void;
   /** CSS pixels, not device pixels. */
   setSize: (width: number, height: number) => void;
@@ -385,6 +386,19 @@ export function createPostStack(opts: PostStackOptions): PostStack {
     },
     setAoFullRes(full: boolean): void {
       if (n8aoPass.configuration.halfRes !== !full) n8aoPass.configuration.halfRes = !full;
+    },
+    setQualityPreset(quality: GraphicsQuality): void {
+      if (quality === 'balanced') {
+        n8aoPass.configuration.aoSamples = 8;
+        n8aoPass.configuration.denoiseSamples = 4;
+      } else {
+        n8aoPass.configuration.aoSamples = 16;
+        n8aoPass.configuration.denoiseSamples = 8;
+      }
+      n8aoEnabled = true;
+      if (!aoDebugActive) {
+        n8aoPass.enabled = true;
+      }
     },
     setGrayscaleAudit(enabled: boolean): void {
       grayscaleAudit.setEnabled(enabled);

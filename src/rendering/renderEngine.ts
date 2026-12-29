@@ -14,6 +14,7 @@ import type {
   CameraShotId,
   EnemyMeshPool,
   FrameStats,
+  GraphicsQuality,
   MechanismsRig,
   MemoryBaseline,
   MoodEnvRig,
@@ -234,9 +235,82 @@ function createRainStreaks(count: number): {
   };
 }
 
+export function getDefaultGraphicsQuality(tier: QualityTier): GraphicsQuality {
+  if (tier === 'mobile') return 'balanced';
+  if (tier === 'laptop') return 'high';
+  return 'ultra';
+}
+
+const QUALITY_STORAGE_KEY = 'antinode_graphics_quality_v1';
+
+function loadGraphicsQuality(tier: QualityTier): GraphicsQuality {
+  try {
+    const raw = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (raw === 'balanced' || raw === 'high' || raw === 'ultra') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return getDefaultGraphicsQuality(tier);
+}
+
+function saveGraphicsQuality(quality: GraphicsQuality): void {
+  try {
+    window.localStorage.setItem(QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+interface QualityPresetSpec {
+  dprCap: number;
+  shadowSize: number;
+  pbrTier: 'high' | 'mobile';
+  planarEnabled: boolean;
+  aoFullRes: boolean;
+  governorEnabled: boolean;
+  waterSegs: number;
+}
+
+function resolveQualitySpec(quality: GraphicsQuality, tier: QualityTier): QualityPresetSpec {
+  const isMobile = tier === 'mobile';
+  if (quality === 'balanced') {
+    return {
+      dprCap: 1.5,
+      shadowSize: 1024,
+      pbrTier: 'mobile',
+      planarEnabled: false,
+      aoFullRes: false,
+      governorEnabled: true,
+      waterSegs: isMobile ? 127 : 191,
+    };
+  }
+  if (quality === 'high') {
+    return {
+      dprCap: 2.0,
+      shadowSize: 2048,
+      pbrTier: 'high',
+      planarEnabled: false,
+      aoFullRes: false,
+      governorEnabled: true,
+      waterSegs: isMobile ? 127 : 255,
+    };
+  }
+  return {
+    dprCap: 2.5,
+    shadowSize: isMobile ? 2048 : 4096,
+    pbrTier: 'high',
+    planarEnabled: true,
+    aoFullRes: !isMobile,
+    governorEnabled: false,
+    waterSegs: isMobile ? 191 : 255,
+  };
+}
+
 export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   const tier = detectQualityTier();
   const isMobile = tier === 'mobile';
+  let graphicsQuality: GraphicsQuality = loadGraphicsQuality(tier);
+  let activeSpec = resolveQualitySpec(graphicsQuality, tier);
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -254,8 +328,9 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
   const canUseHalfFloat = probeHalfFloatRenderTarget(renderer);
-  const maxDpr = tier === 'desktop' ? Math.min(window.devicePixelRatio || 1, 2.0) : Math.min(window.devicePixelRatio || 1, 1.5);
+  let maxDpr = Math.min(window.devicePixelRatio || 1, activeSpec.dprCap);
   let currentDpr = maxDpr;
+  let currentWaterSegs = activeSpec.waterSegs;
   renderer.setPixelRatio(currentDpr);
 
   let cssW = Math.max(2, window.innerWidth || 1280);
@@ -284,8 +359,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   const sky = createSkyDome();
   opaqueScene.add(sky.mesh);
 
-  // Key directional light (single dynamic shadow map over 18 m frustum)
-  const shadowSize = isMobile ? 1024 : 4096; // 0.0176 / 0.0088 m/texel (passes Gate L6!)
+  // Key directional light (single dynamic shadow map over 23 m frustum)
+  const shadowSize = activeSpec.shadowSize;
   const keyLight = new THREE.DirectionalLight(0xfff0d4, 3.4);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(shadowSize, shadowSize);
@@ -362,8 +437,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   let currentMood: MoodId = 'morning';
   let activeShot: CameraShotId = 'gameplay';
   let cameraOverride: CameraOverride | null = null;
-  let planarUserEnabled = tier === 'desktop';
-  let planarActive = tier === 'desktop';
+  let planarUserEnabled = activeSpec.planarEnabled;
+  let planarActive = activeSpec.planarEnabled;
   let bicubicEnabled = true;
   let overdriveSmooth = 0;
   let chargeFlare = 0;
@@ -378,8 +453,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   let lastSimMs = 0.0;
   let lastFps = 60.0;
   // Desktop ladder: 0 full, 1 half-res AO/reflections + 2K shadows, 2 dpr 1.25, 3 dpr 1, 4 no AO, 5 bilinear water.
-  // Laptop and mobile have no full-res extras, so they begin at step 1.
-  const governor = new QualityGovernor(5, tier === 'desktop' ? 0 : 1);
+  let governor = new QualityGovernor(5, activeSpec.aoFullRes ? 0 : 1);
   let pendingQualityStep: number | null = null;
   let lastFrameStamp = 0;
   let viewDistance = 21;
@@ -665,13 +739,13 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
   function applyQualityStep(step: number): void {
     if (!postStack) return;
-    const full = step === 0 && tier === 'desktop';
+    const full = step === 0 && activeSpec.aoFullRes;
     currentDpr = step <= 1 ? maxDpr : Math.min(maxDpr, step === 2 ? 1.25 : 1.0);
     bicubicEnabled = step < 5;
     postStack.setN8aoEnabled(step < 4);
     postStack.setAoFullRes(full);
     planar?.setFullRes(full);
-    setShadowSize(isMobile ? 1024 : full ? 4096 : 2048);
+    setShadowSize(full ? activeSpec.shadowSize : Math.min(activeSpec.shadowSize, 2048));
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(cssW, cssH, false);
     syncResolution();
@@ -722,7 +796,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
     async init(initialState: SimState): Promise<void> {
       // 1. Bake single shared procedural PBR cache across all 4 moods
-      pbrLib = bakePbrLibrary(renderer, isMobile ? 'mobile' : 'high');
+      pbrLib = bakePbrLibrary(renderer, activeSpec.pbrTier);
 
       // 2. Construct Pantheon architecture, horological mechanisms & enemy rigs
       observatory = createObservatory(pbrLib);
@@ -748,17 +822,19 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       });
       waterVfxScene.add(spikePool.group);
 
-      // 4. Planar reflection pass (Desktop tier)
-      if (tier === 'desktop') {
+      // 4. Planar reflection pass (enabled on Ultra preset)
+      if (activeSpec.planarEnabled) {
         planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+        planar.setFullRes(activeSpec.aoFullRes);
       }
+      planarActive = planarUserEnabled && planar !== null;
 
-      // 5. Water mesh: twice the PDE grid on desktop so B-spline crests keep a round silhouette
+      // 5. Water mesh: matching active preset
       const waterGeom = new THREE.PlaneGeometry(
         WORLD_CONSTANTS.WORLD_SPAN,
         WORLD_CONSTANTS.WORLD_SPAN,
-        isMobile ? 127 : 255,
-        isMobile ? 127 : 255,
+        currentWaterSegs,
+        currentWaterSegs,
       );
       waterGeom.rotateX(-Math.PI / 2);
 
@@ -835,6 +911,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
           }
         },
       });
+      postStack.setQualityPreset(graphicsQuality);
 
       applyQualityStep(governor.step);
       (waterMat.uniforms as WaterUniforms).uHasPlanar.value = planarActive && planar ? 1 : 0;
@@ -1083,9 +1160,11 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
       const interval = lastFrameStamp > 0 ? frameStart - lastFrameStamp : 0;
       lastFrameStamp = frameStart;
-      const nextStep = governor.sample(interval);
-      // Resizing wipes the canvas, so never do it after drawing: that showed as a black frame
-      if (nextStep !== null) pendingQualityStep = Math.max(tier === 'desktop' ? 0 : 1, nextStep);
+      if (activeSpec.governorEnabled) {
+        const nextStep = governor.sample(interval);
+        // Resizing wipes the canvas, so never do it after drawing: that showed as a black frame
+        if (nextStep !== null) pendingQualityStep = Math.max(activeSpec.aoFullRes ? 0 : 1, nextStep);
+      }
     },
 
     getProjectedMetrics(state: SimState): ProjectedBasinMetrics {
@@ -1185,8 +1264,13 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
 
     setPlanarReflectionEnabled(enabled: boolean): void {
       planarUserEnabled = enabled;
-      if (enabled && !planar) {
-        planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+      if (enabled) {
+        if (!planar) {
+          planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+        } else {
+          planar.setSize(cssW, cssH);
+        }
+        planar.setFullRes(activeSpec.aoFullRes);
       }
       planarActive = planarUserEnabled && planar !== null;
       if (waterMat) {
@@ -1194,8 +1278,106 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
         wu.uHasPlanar.value = planarActive ? 1.0 : 0.0;
         if (planarActive && planar) {
           wu.uPlanarTex.value = planar.texture;
+        } else if (!planarActive) {
+          if (!bakedSceneEnv && observatory && canUseHalfFloat) {
+            try {
+              bakedSceneEnv = bakeScenePMREM(renderer, opaqueScene, waterMesh);
+            } catch {
+              bakedSceneEnv = null;
+            }
+          }
+          const fallbackEnv = bakedSceneEnv ?? moodRig?.envMap ?? null;
+          if (fallbackEnv) {
+            syncCubeUvUniforms(waterMat, fallbackEnv);
+          }
         }
       }
+    },
+
+    setGraphicsQuality(next: GraphicsQuality): void {
+      graphicsQuality = next;
+      saveGraphicsQuality(next);
+      const spec = resolveQualitySpec(next, tier);
+      activeSpec = spec;
+      maxDpr = Math.min(window.devicePixelRatio || 1, spec.dprCap);
+      pendingQualityStep = null;
+      lastFrameStamp = 0;
+      governor = new QualityGovernor(5, spec.aoFullRes ? 0 : 1);
+
+      postStack?.setQualityPreset(next);
+      if (postStack) {
+        applyQualityStep(governor.step);
+      } else {
+        currentDpr = maxDpr;
+        renderer.setPixelRatio(currentDpr);
+        renderer.setSize(cssW, cssH, false);
+        setShadowSize(spec.shadowSize);
+        planar?.setSize(cssW, cssH);
+      }
+
+      const pbrSwapped = pbrLib?.setTier(renderer, spec.pbrTier, opaqueScene) ?? false;
+      if (pbrSwapped) {
+        if (!spec.planarEnabled && observatory && canUseHalfFloat) {
+          const prevBaked = bakedSceneEnv;
+          try {
+            bakedSceneEnv = bakeScenePMREM(renderer, opaqueScene, waterMesh);
+            if (waterMat && bakedSceneEnv) {
+              syncCubeUvUniforms(waterMat, bakedSceneEnv);
+            }
+          } catch {
+            bakedSceneEnv = null;
+          }
+          prevBaked?.dispose();
+        }
+        renderer.shadowMap.needsUpdate = true;
+      }
+
+      if (waterMesh && spec.waterSegs !== currentWaterSegs) {
+        currentWaterSegs = spec.waterSegs;
+        const nextGeom = new THREE.PlaneGeometry(
+          WORLD_CONSTANTS.WORLD_SPAN,
+          WORLD_CONSTANTS.WORLD_SPAN,
+          currentWaterSegs,
+          currentWaterSegs,
+        );
+        nextGeom.rotateX(-Math.PI / 2);
+        waterMesh.geometry.dispose();
+        waterMesh.geometry = nextGeom;
+      }
+
+      planarUserEnabled = spec.planarEnabled;
+      if (spec.planarEnabled) {
+        if (!planar) {
+          planar = createPlanarReflection(renderer, cssW, cssH, canUseHalfFloat);
+        } else {
+          planar.setSize(cssW, cssH);
+        }
+        planar.setFullRes(spec.aoFullRes);
+      }
+      planarActive = planarUserEnabled && planar !== null;
+      if (waterMat) {
+        const wu = waterMat.uniforms as WaterUniforms;
+        wu.uHasPlanar.value = planarActive ? 1.0 : 0.0;
+        if (planarActive && planar) {
+          wu.uPlanarTex.value = planar.texture;
+        } else {
+          if (!bakedSceneEnv && observatory && canUseHalfFloat) {
+            try {
+              bakedSceneEnv = bakeScenePMREM(renderer, opaqueScene, waterMesh);
+            } catch {
+              bakedSceneEnv = null;
+            }
+          }
+          const fallbackEnv = bakedSceneEnv ?? moodRig?.envMap ?? null;
+          if (fallbackEnv) {
+            syncCubeUvUniforms(waterMat, fallbackEnv);
+          }
+        }
+      }
+    },
+
+    getGraphicsQuality(): GraphicsQuality {
+      return graphicsQuality;
     },
 
     setGrayscaleAudit(enabled: boolean): void {
@@ -1213,6 +1395,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
         simMs: Math.round(lastSimMs * 100) / 100,
         dpr: currentDpr,
         tier,
+        graphicsQuality,
         planarReflectionActive: planarActive,
         n8aoEnabled: postStack?.n8aoEnabled ?? false,
         drawCalls: renderer.info.render.calls,

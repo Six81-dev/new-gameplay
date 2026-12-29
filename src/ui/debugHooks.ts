@@ -6,6 +6,7 @@
 import type {
   CameraShotId,
   FrameStats,
+  GraphicsQuality,
   MemoryBaseline,
   TouchZoneHitbox,
 } from '../contracts';
@@ -27,6 +28,8 @@ export interface AntinodeDebugApi {
   setCameraShot: (shotId: CameraShotId) => void;
   setAoDebug: (enabled: boolean) => void;
   setPlanarReflectionEnabled: (enabled: boolean) => void;
+  setGraphicsQuality?: (quality: GraphicsQuality) => void;
+  getGraphicsQuality?: () => GraphicsQuality;
   setGrayscaleAudit: (enabled: boolean) => void;
   triggerFreezeFrame: (ms: number) => void;
   startMode: (mode: GameMode) => void;

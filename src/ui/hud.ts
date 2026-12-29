@@ -6,6 +6,7 @@
  */
 
 import type {
+  GraphicsQuality,
   HudCallbacks,
   HudView,
   ProjectedBasinMetrics,
@@ -34,6 +35,26 @@ const MOOD_LABELS: Record<MoodId, string> = {
 };
 
 const TRIAD_ORDER: readonly TriadDegree[] = ['I', 'IV', 'V'];
+
+const GRAPHICS_QUALITY_ORDER: readonly GraphicsQuality[] = ['balanced', 'high', 'ultra'];
+
+const GRAPHICS_QUALITY_PRESETS: ReadonlyArray<{ value: GraphicsQuality; label: string }> = [
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'high', label: 'High' },
+  { value: 'ultra', label: 'Ultra' },
+];
+
+const GRAPHICS_QUALITY_HINTS: Record<GraphicsQuality, string> = {
+  balanced: '256px PBR · 1024 Shadows · IBL Water · 1.5× DPR',
+  high: '512px PBR · 2048 Shadows · 16× N8AO · 2× DPR',
+  ultra: '512px PBR · 2048+ Shadows · Mirror Water · Max DPR',
+};
+
+const GRAPHICS_QUALITY_LABELS: Record<GraphicsQuality, string> = {
+  balanced: 'Balanced',
+  high: 'High',
+  ultra: 'Ultra',
+};
 
 const OCCLUSION_PRESETS: ReadonlyArray<{ value: OcclusionPreset; label: string }> = [
   { value: 0, label: '0%' },
@@ -951,6 +972,15 @@ const HUD_CSS = `
   text-align: center;
 }
 
+.antinode-setting-hint {
+  font-family: var(--an-sans);
+  font-size: 0.56rem;
+  letter-spacing: 0.11em;
+  color: rgba(228, 190, 130, 0.78);
+  text-align: center;
+  line-height: 1.35;
+}
+
 .antinode-seg-row {
   display: flex;
   justify-content: center;
@@ -1267,6 +1297,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         </div>
         <div class="antinode-mode-row">
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="demo" style="border-color:rgba(228,190,130,0.68);color:#f3e6ca;">Watch Live Demo</button>
+          <button type="button" class="antinode-btn antinode-btn-quiet" data-action="cycleQuality" data-el="titleQualityBtn">Quality: Balanced</button>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
         </div>
         <div class="antinode-legend-pill">
@@ -1281,6 +1312,16 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       <div class="antinode-card" role="dialog" aria-modal="true" aria-label="Paused">
         <h2 class="antinode-card-title">Paused</h2>
         <p class="antinode-card-sub" data-el="pauseSub">Wave 1 · Morning Oculus</p>
+
+        <div class="antinode-setting-group">
+          <div class="antinode-setting-label">Graphics Quality</div>
+          <div class="antinode-seg-row" data-el="qualityRow">
+            ${GRAPHICS_QUALITY_PRESETS.map(
+              (q) => `<button type="button" class="antinode-seg-btn" data-quality="${q.value}">${q.label}</button>`,
+            ).join('')}
+          </div>
+          <div class="antinode-setting-hint" data-el="qualityHint">${GRAPHICS_QUALITY_HINTS.balanced}</div>
+        </div>
 
         <div class="antinode-setting-group">
           <div class="antinode-setting-label">Camera Motion</div>
@@ -1410,8 +1451,10 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
   const vacCdEl = q<HTMLElement>('[data-el="vacCd"]');
   const onboardEl = q<HTMLElement>('[data-el="onboard"]');
   const titleOverlay = q<HTMLElement>('[data-el="titleOverlay"]');
+  const titleQualityBtn = q<HTMLButtonElement>('[data-el="titleQualityBtn"]');
   const pauseOverlay = q<HTMLElement>('[data-el="pauseOverlay"]');
   const pauseSubEl = q<HTMLElement>('[data-el="pauseSub"]');
+  const qualityHintEl = q<HTMLElement>('[data-el="qualityHint"]');
   const vortexSwirlBtn = q<HTMLButtonElement>('[data-el="vortexSwirlBtn"]');
   const vortexModBtn = q<HTMLButtonElement>('[data-el="vortexModBtn"]');
   const endOverlay = q<HTMLElement>('[data-el="endOverlay"]');
@@ -1428,6 +1471,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
   const triadItems = Array.from(triadEl.querySelectorAll<HTMLElement>('.antinode-triad-item'));
   const sealDiamonds = Array.from(sealsEl.querySelectorAll<HTMLElement>('.antinode-seal-diamond'));
   const studyPills = Array.from(studyBar.querySelectorAll<HTMLElement>('.antinode-study-pill'));
+  const qualityBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-quality]'));
   const occBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-occ]'));
   const lbTabBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-lb-tab]'));
 
@@ -1462,6 +1506,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
   let lastStudyPreset = -1;
   let lastOnboardKey = '';
   let lastOccPreset: OcclusionPreset | null = null;
+  let lastGraphicsQuality: GraphicsQuality | null = null;
   let lastVortexMode: boolean | null = null;
   let lastPhaseKey = '';
   let lastTouchShown = false;
@@ -1591,10 +1636,24 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       } else if (action === 'demo') {
         closeLeaderboard();
         callbacks.onStartDemo();
+      } else if (action === 'cycleQuality') {
+        const cur = callbacks.getGraphicsQuality?.() ?? lastGraphicsQuality ?? 'balanced';
+        const idx = GRAPHICS_QUALITY_ORDER.indexOf(cur);
+        const next = GRAPHICS_QUALITY_ORDER[(idx + 1) % GRAPHICS_QUALITY_ORDER.length] ?? 'balanced';
+        callbacks.onSelectGraphicsQuality?.(next);
       } else if (action === 'leaderboard') {
         openLeaderboard(lastTouchShown ? 'touch' : 'desktop');
       } else if (action === 'closeLb') {
         closeLeaderboard();
+      }
+      return;
+    }
+
+    const qualityBtn = target.closest<HTMLElement>('[data-quality]');
+    if (qualityBtn !== null) {
+      const val = qualityBtn.dataset.quality;
+      if (val === 'balanced' || val === 'high' || val === 'ultra') {
+        callbacks.onSelectGraphicsQuality?.(val);
       }
       return;
     }
@@ -1918,6 +1977,17 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
       // Pause settings state
       if (state.phase === 'paused') {
         pauseSubEl.textContent = `Wave ${state.wave} · ${MOOD_LABELS[state.mood]}`;
+      }
+      const curQuality = callbacks.getGraphicsQuality?.() ?? 'balanced';
+      if (curQuality !== lastGraphicsQuality) {
+        lastGraphicsQuality = curQuality;
+        for (let i = 0; i < qualityBtns.length; i++) {
+          const b = qualityBtns[i];
+          if (b === undefined) continue;
+          b.classList.toggle('active', b.dataset.quality === curQuality);
+        }
+        qualityHintEl.textContent = GRAPHICS_QUALITY_HINTS[curQuality];
+        titleQualityBtn.textContent = `Quality: ${GRAPHICS_QUALITY_LABELS[curQuality]}`;
       }
       if (occlusionPreset !== lastOccPreset) {
         lastOccPreset = occlusionPreset;

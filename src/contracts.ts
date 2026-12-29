@@ -22,6 +22,8 @@ import type {
 
 export type QualityTier = 'desktop' | 'laptop' | 'mobile';
 
+export type GraphicsQuality = 'balanced' | 'high' | 'ultra';
+
 export type CameraShotId =
   | 'gameplay'
   | 'hero_34'
@@ -60,6 +62,7 @@ export interface PbrMaterialLibrary {
   emberGlow: THREE.MeshStandardMaterial;
   glassAmpoule: THREE.MeshPhysicalMaterial;
   bakeMs: number;
+  setTier: (renderer: THREE.WebGLRenderer, nextTier: 'high' | 'mobile', sceneToSync?: THREE.Object3D) => boolean;
   dispose: () => void;
 }
 
@@ -150,6 +153,7 @@ export interface FrameStats {
   simMs: number;
   dpr: number;
   tier: QualityTier;
+  graphicsQuality: GraphicsQuality;
   planarReflectionActive: boolean;
   n8aoEnabled: boolean;
   drawCalls: number;
@@ -207,6 +211,8 @@ export interface RenderDebugController {
   stepVfx: (dt: number, time: number, state: SimState) => void;
   setAoDebug: (enabled: boolean) => void;
   setPlanarReflectionEnabled: (enabled: boolean) => void;
+  setGraphicsQuality: (quality: GraphicsQuality) => void;
+  getGraphicsQuality: () => GraphicsQuality;
   setGrayscaleAudit: (enabled: boolean) => void;
   triggerFreezeFrame: (ms: number) => void;
   getFrameStats: () => FrameStats;
@@ -236,6 +242,8 @@ export interface HudCallbacks {
   onSelectCameraMotion: (motion: CameraMotion) => void;
   getActionShots: () => boolean;
   onSelectActionShots: (on: boolean) => void;
+  getGraphicsQuality?: () => GraphicsQuality;
+  onSelectGraphicsQuality?: (quality: GraphicsQuality) => void;
   onOpenLeaderboard: () => void;
 }
 

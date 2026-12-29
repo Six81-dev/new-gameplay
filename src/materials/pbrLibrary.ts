@@ -1025,21 +1025,69 @@ function bakeGlassAmpoule(size: number, anisotropy: number): BakedMaps {
   };
 }
 
-/**
- * Bakes the complete procedural PBR material library for ANTINODE.
- * Strictly zero external fetches; measures synchronous startup bake duration in `bakeMs`.
- */
-export function bakePbrLibrary(
+type MaterialKey =
+  | 'slate'
+  | 'ivoryInlay'
+  | 'travertineDry'
+  | 'travertineWet'
+  | 'bronzeCast'
+  | 'bronzeBrushed'
+  | 'bellBronze'
+  | 'bellStrikeRim'
+  | 'ironBuoy'
+  | 'vermilionBand'
+  | 'obsidianCore'
+  | 'oilReservoir'
+  | 'brazierMetal'
+  | 'emberGlow'
+  | 'glassAmpoule';
+
+const MATERIAL_KEYS: readonly MaterialKey[] = [
+  'slate',
+  'ivoryInlay',
+  'travertineDry',
+  'travertineWet',
+  'bronzeCast',
+  'bronzeBrushed',
+  'bellBronze',
+  'bellStrikeRim',
+  'ironBuoy',
+  'vermilionBand',
+  'obsidianCore',
+  'oilReservoir',
+  'brazierMetal',
+  'emberGlow',
+  'glassAmpoule',
+];
+
+const TEX_SLOTS = [
+  'map',
+  'normalMap',
+  'aoMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'anisotropyMap',
+] as const;
+
+type TexSlot = (typeof TEX_SLOTS)[number];
+
+interface BakedTierResources {
+  mats: Record<MaterialKey, THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>;
+  textures: Set<THREE.Texture>;
+  bakeMs: number;
+}
+
+function bakeTierResources(
   renderer: THREE.WebGLRenderer,
   tier: 'high' | 'mobile',
-): PbrMaterialLibrary {
+): BakedTierResources {
   const t0 = performance.now();
   const anisotropy = getMaxAnisotropy(renderer);
   const heroSize = tier === 'high' ? 512 : 256;
   const accentSize = tier === 'high' ? 256 : 128;
 
   const textures = new Set<THREE.Texture>();
-  const materials: THREE.Material[] = [];
 
   const slateMaps = trackMaps(textures, bakeSlate(heroSize, anisotropy));
   const ivoryMaps = trackMaps(textures, bakeIvoryInlay(accentSize, anisotropy));
@@ -1305,27 +1353,54 @@ export function bakePbrLibrary(
     envMapIntensity: 1.5,
   });
 
-  materials.push(
-    slate,
-    ivoryInlay,
-    travertineDry,
-    travertineWet,
-    bronzeCast,
-    bronzeBrushed,
-    bellBronze,
-    bellStrikeRim,
-    ironBuoy,
-    vermilionBand,
-    obsidianCore,
-    oilReservoir,
-    brazierMetal,
-    emberGlow,
-    glassAmpoule,
-  );
-
   const bakeMs = performance.now() - t0;
 
+  return {
+    mats: {
+      slate,
+      ivoryInlay,
+      travertineDry,
+      travertineWet,
+      bronzeCast,
+      bronzeBrushed,
+      bellBronze,
+      bellStrikeRim,
+      ironBuoy,
+      vermilionBand,
+      obsidianCore,
+      oilReservoir,
+      brazierMetal,
+      emberGlow,
+      glassAmpoule,
+    },
+    textures,
+    bakeMs,
+  };
+}
+
+function getTexSlot(mat: THREE.Material, slot: TexSlot): THREE.Texture | null {
+  const val = (mat as unknown as Record<string, unknown>)[slot];
+  return val instanceof THREE.Texture ? val : null;
+}
+
+function setTexSlot(mat: THREE.Material, slot: TexSlot, tex: THREE.Texture | null): void {
+  (mat as unknown as Record<string, unknown>)[slot] = tex;
+}
+
+/**
+ * Bakes the complete procedural PBR material library for ANTINODE.
+ * Strictly zero external fetches; measures synchronous startup bake duration in `bakeMs`.
+ */
+export function bakePbrLibrary(
+  renderer: THREE.WebGLRenderer,
+  tier: 'high' | 'mobile',
+): PbrMaterialLibrary {
+  const initial = bakeTierResources(renderer, tier);
+  let currentTier: 'high' | 'mobile' = tier;
+  let textures = initial.textures;
+  const activeMats = initial.mats;
   let disposed = false;
+
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
@@ -1333,29 +1408,104 @@ export function bakePbrLibrary(
       tex.dispose();
     }
     textures.clear();
-    for (const mat of materials) {
-      mat.dispose();
+    for (const key of MATERIAL_KEYS) {
+      activeMats[key].dispose();
     }
   };
 
-  return {
-    tier,
-    slate,
-    ivoryInlay,
-    travertineDry,
-    travertineWet,
-    bronzeCast,
-    bronzeBrushed,
-    bellBronze,
-    bellStrikeRim,
-    ironBuoy,
-    vermilionBand,
-    obsidianCore,
-    oilReservoir,
-    brazierMetal,
-    emberGlow,
-    glassAmpoule,
-    bakeMs,
+  const lib: PbrMaterialLibrary = {
+    tier: currentTier,
+    slate: activeMats.slate as THREE.MeshPhysicalMaterial,
+    ivoryInlay: activeMats.ivoryInlay as THREE.MeshPhysicalMaterial,
+    travertineDry: activeMats.travertineDry as THREE.MeshPhysicalMaterial,
+    travertineWet: activeMats.travertineWet as THREE.MeshPhysicalMaterial,
+    bronzeCast: activeMats.bronzeCast as THREE.MeshPhysicalMaterial,
+    bronzeBrushed: activeMats.bronzeBrushed as THREE.MeshPhysicalMaterial,
+    bellBronze: activeMats.bellBronze as THREE.MeshPhysicalMaterial,
+    bellStrikeRim: activeMats.bellStrikeRim as THREE.MeshPhysicalMaterial,
+    ironBuoy: activeMats.ironBuoy as THREE.MeshPhysicalMaterial,
+    vermilionBand: activeMats.vermilionBand as THREE.MeshPhysicalMaterial,
+    obsidianCore: activeMats.obsidianCore as THREE.MeshPhysicalMaterial,
+    oilReservoir: activeMats.oilReservoir as THREE.MeshPhysicalMaterial,
+    brazierMetal: activeMats.brazierMetal as THREE.MeshPhysicalMaterial,
+    emberGlow: activeMats.emberGlow as THREE.MeshStandardMaterial,
+    glassAmpoule: activeMats.glassAmpoule as THREE.MeshPhysicalMaterial,
+    bakeMs: initial.bakeMs,
+
+    setTier(
+      nextRenderer: THREE.WebGLRenderer,
+      nextTier: 'high' | 'mobile',
+      sceneToSync?: THREE.Object3D,
+    ): boolean {
+      if (disposed || nextTier === currentTier) return false;
+      const next = bakeTierResources(nextRenderer, nextTier);
+      const texSwap = new Map<THREE.Texture, THREE.Texture>();
+
+      for (const key of MATERIAL_KEYS) {
+        const dst = activeMats[key];
+        const src = next.mats[key];
+        let changed = false;
+        for (const slot of TEX_SLOTS) {
+          const oldTex = getTexSlot(dst, slot);
+          const newTex = getTexSlot(src, slot);
+          if (oldTex && newTex && oldTex !== newTex) {
+            texSwap.set(oldTex, newTex);
+          }
+          if (oldTex !== newTex) {
+            setTexSlot(dst, slot, newTex);
+            changed = true;
+          }
+        }
+        if (changed) {
+          dst.needsUpdate = true;
+        }
+      }
+
+      if (sceneToSync && texSwap.size > 0) {
+        const remapMat = (mat: THREE.Material): void => {
+          let changed = false;
+          for (const slot of TEX_SLOTS) {
+            const cur = getTexSlot(mat, slot);
+            if (!cur) continue;
+            const replacement = texSwap.get(cur);
+            if (replacement) {
+              setTexSlot(mat, slot, replacement);
+              changed = true;
+            }
+          }
+          if (changed) {
+            mat.needsUpdate = true;
+          }
+        };
+        sceneToSync.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          if (Array.isArray(mesh.material)) {
+            for (const m of mesh.material) remapMat(m);
+          } else if (mesh.material) {
+            remapMat(mesh.material);
+          }
+        });
+      }
+
+      for (const oldTex of textures) {
+        oldTex.dispose();
+      }
+      textures.clear();
+      textures = next.textures;
+
+      for (const key of MATERIAL_KEYS) {
+        next.mats[key].dispose();
+      }
+
+      currentTier = nextTier;
+      lib.tier = nextTier;
+      lib.bakeMs = next.bakeMs;
+      return true;
+    },
+
     dispose,
   };
+
+  return lib;
 }

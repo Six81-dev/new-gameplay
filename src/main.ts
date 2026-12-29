@@ -277,6 +277,8 @@ async function bootstrap(): Promise<void> {
       actionShotsOn = on;
       engine.setActionShots(on);
     },
+    getGraphicsQuality: () => engine.getGraphicsQuality(),
+    onSelectGraphicsQuality: (q) => engine.setGraphicsQuality(q),
     onOpenLeaderboard: () => {
       leaderboard = loadLeaderboard();
     },
@@ -318,6 +320,8 @@ async function bootstrap(): Promise<void> {
     setCameraShot: (shotId: CameraShotId) => engine.setCameraShot(shotId),
     setAoDebug: (enabled: boolean) => engine.setAoDebug(enabled),
     setPlanarReflectionEnabled: (enabled: boolean) => engine.setPlanarReflectionEnabled(enabled),
+    setGraphicsQuality: (q) => engine.setGraphicsQuality(q),
+    getGraphicsQuality: () => engine.getGraphicsQuality(),
     setGrayscaleAudit: (enabled: boolean) => engine.setGrayscaleAudit(enabled),
     triggerFreezeFrame: (ms: number) => engine.triggerFreezeFrame(ms),
     startMode: handleStartMode,
