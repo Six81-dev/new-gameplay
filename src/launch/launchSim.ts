@@ -34,6 +34,12 @@ export interface LaunchEvents {
   rings: Array<{ x: number; y: number; z: number; bell: number; id: number; chain: number; speed: number }>;
   /** Floaters frozen by a tap this step, with how many are now linked. */
   frozen: Array<{ id: number; count: number }>;
+  /** A toy tapped out of the order the bell wants. */
+  wrong: number | null;
+  /** The whole set was chained, but the bell had not been heated enough to finish. */
+  tooCold: boolean;
+  /** The great bell rang in full: 1, 2, then done at 3. */
+  greatRang: number;
   /** The link lets go: how many are about to be fired. */
   crack: number;
   /** Floaters fired at a bell this step. */
@@ -148,8 +154,21 @@ export function makeBells(template: BellState): BellState[] {
 
 export interface Round { need: number; bells: number }
 
-/** How many floaters make the full set, and how many bells there are to melt. */
-const ROUNDS: readonly Round[] = [{ need: 3, bells: 1 }, { need: 4, bells: 1 }, { need: 5, bells: 3 }, { need: 6, bells: 3 }];
+/** How many floaters make the full set, and how many bells there are to melt. The last is the great bell. */
+const ROUNDS: readonly Round[] = [
+  { need: 3, bells: 1 }, { need: 4, bells: 1 }, { need: 5, bells: 1 }, { need: 5, bells: 3 }, { need: 6, bells: 1 }, { need: 6, bells: 1 },
+];
+export const POURS = 5;
+/** Full chains to finish the great bell. */
+export const GREAT_CHAINS = 3;
+export const GREAT_ID = 3;
+
+/** What is odd about a round's bells. Each one suits different toys. */
+export type Trait = 'plain' | 'thick' | 'cracked' | 'order' | 'rough';
+const ODD: readonly Trait[] = ['thick', 'cracked', 'order', 'rough'];
+const CRACK_RATE = 0.045;
+/** Extra linking time when the order matters. */
+const ORDER_TIME = 1.7;
 export const MAX_ITEMS = 6;
 /** As hot as a bell gets without the full chain, and how hot it must be for the full chain to finish it. */
 export const HOT = 0.88;
@@ -206,9 +225,17 @@ export class LaunchSim {
   private volley = 0;
   private readonly volleyOf = new Map<number, number>();
   /** 0..1 per bell; at 1 it melts. */
-  readonly heat = [0, 0, 0];
+  readonly heat = [0, 0, 0, 0];
   /** 0..1 per bell, how far it has melted. */
-  readonly melt = [0, 0, 0];
+  readonly melt = [0, 0, 0, 0];
+  /** One per round. */
+  traits: Trait[] = ROUNDS.map(() => 'plain');
+  /** The order to link in, when the bell asks for one. */
+  order: number[] = [];
+  private roughIn = 0;
+  /** Full chains that have rung the great bell. */
+  greatRings = 0;
+  readonly great: BellState;
   /** Water level, 0 or below once it starts boiling away. */
   level = 0;
   /** Floaters stay this close to the middle line, so a tall screen never loses one off its side. */
@@ -234,16 +261,36 @@ export class LaunchSim {
   time = 0;
 
   constructor(private readonly state: SimState, private readonly field: WaveField) {
+    this.great = { ...state.bells[0]!, id: GREAT_ID, x: 0, y: 8.5, z: -5.2, azimuthRad: 0, angle: 0, angVel: 0, ropeLength: 1.6, radius: 1.35, nextInTriad: false };
     this.reset();
   }
 
   static noEvents(): LaunchEvents {
-    return { pressed: false, erupted: null, rings: [], quenched: [], splashes: [], skips: 0, knocks: 0, frozen: [], crack: 0, batted: [], melted: [], spawned: [], cooled: [], powers: [], dipped: null, gilded: null, wave: false };
+    return { pressed: false, erupted: null, rings: [], quenched: [], splashes: [], skips: 0, knocks: 0, frozen: [], wrong: null, tooCold: false, greatRang: 0, crack: 0, batted: [], melted: [], spawned: [], cooled: [], powers: [], dipped: null, gilded: null, wave: false };
+  }
+
+  get trait(): Trait {
+    return this.traits[this.round] ?? 'plain';
+  }
+
+  /** Every bell melted and cast: this round rings the result. */
+  isFinal(): boolean {
+    return this.round >= POURS;
+  }
+
+  /** Shuffles which odd bell comes when, for a new run. */
+  deal(pick: () => number = Math.random): void {
+    const odd = [...ODD];
+    this.traits = ROUNDS.map((_, i) => (i === 0 || i >= POURS ? 'plain' : odd.splice(Math.floor(pick() * odd.length), 1)[0]!));
+  }
+
+  bellById(id: number): BellState {
+    return id === GREAT_ID ? this.great : this.state.bells[id]!;
   }
 
   /** Bells hung this round, melted or not. */
   hung(): BellState[] {
-    return this.state.bells.slice(0, ROUNDS[Math.min(this.round, ROUNDS.length - 1)]!.bells);
+    return this.isFinal() ? [this.great] : this.state.bells.slice(0, ROUNDS[this.round]!.bells);
   }
 
   /** Bells still solid enough to ring. */
@@ -253,6 +300,7 @@ export class LaunchSim {
 
   /** Everything has melted. */
   done(): boolean {
+    if (this.isFinal()) return this.greatRings >= GREAT_CHAINS;
     return this.hung().every((b) => this.melt[b.id]! >= 1);
   }
 
@@ -263,9 +311,16 @@ export class LaunchSim {
   }
 
   reset(round = 0): void {
-    this.round = round;
-    this.need = ROUNDS[Math.min(round, ROUNDS.length - 1)]!.need;
+    this.round = Math.min(round, ROUNDS.length - 1);
+    this.need = ROUNDS[this.round]!.need;
     this.fires = 1;
+    this.greatRings = 0;
+    this.roughIn = 2;
+    this.order = [];
+    if (this.trait === 'order') {
+      const ids = Array.from({ length: this.need }, (_, i) => i + 1);
+      while (ids.length) this.order.push(ids.splice(Math.floor(Math.random() * ids.length), 1)[0]!);
+    }
     this.toSpawn = 0;
     this.volleyBell = -1;
     this.echoes.length = 0;
@@ -293,6 +348,7 @@ export class LaunchSim {
 
   /** Up to three toys worth dipping: not gilded yet, and in the next round's set. */
   offer(pick: () => number = Math.random): number[] {
+    if (this.round >= POURS - 1) return [];
     const next = ROUNDS[Math.min(this.round + 1, ROUNDS.length - 1)]!.need;
     const ids: number[] = [];
     for (let id = 1; id <= next; id++) if (!this.gilded.has(id)) ids.push(id);
@@ -398,6 +454,7 @@ export class LaunchSim {
 
   /** Water landing on a bell takes heat out of it. The nearer the splash, the more. */
   private splashBells(x: number, z: number, size: number, ev: LaunchEvents): void {
+    if (this.isFinal()) return;
     for (const b of this.bells()) {
       const near = Math.max(0, Math.min(1, 1 - (Math.hypot(b.x - x, b.z - z) - 1.8) / 3));
       const loss = Math.min(this.heat[b.id]!, near * size * SPLASH_COOL);
@@ -496,11 +553,12 @@ export class LaunchSim {
 
     if (this.showing) {
       this.stepShow(dt, ev);
-      for (const b of state.bells) this.stepBell(b, dt);
+      for (const b of [...state.bells, this.great]) this.stepBell(b, dt);
       field.step(dt, false);
       return;
     }
     this.stepEchoes(dt, ev);
+    this.stepTrait(dt);
 
     let { x, z } = input;
     const r = Math.hypot(x, z);
@@ -537,7 +595,7 @@ export class LaunchSim {
 
     for (const e of state.enemies) this.stepFloater(e, dt, ev);
     this.collide(ev);
-    for (const b of state.bells) this.stepBell(b, dt);
+    for (const b of [...state.bells, this.great]) this.stepBell(b, dt);
     field.step(dt, false);
   }
 
@@ -559,8 +617,13 @@ export class LaunchSim {
   private freeze(id: number, ev: LaunchEvents): void {
     const e = this.state.enemies.find((o) => o.id === id);
     if (!e || !this.tappable(e)) return;
+    // With the whole set there, a fussy bell takes them in its own order and shrugs off the rest
+    if (this.complete() && this.order.length > 0 && this.nextInOrder() !== id) {
+      ev.wrong = id;
+      return;
+    }
     this.links.push(id);
-    this.linkLeft = LINK_S * (this.gilded.has(TOY.star) && this.state.enemies.length >= TOY.star ? STAR_TIME : 1);
+    this.linkLeft = LINK_S * (this.gilded.has(TOY.star) && this.state.enemies.length >= TOY.star ? STAR_TIME : 1) * (this.order.length > 0 ? ORDER_TIME : 1);
     e.vx = e.vy = e.vz = 0;
     e.hitFlash = 1;
     ev.frozen.push({ id, count: this.links.length });
@@ -576,9 +639,10 @@ export class LaunchSim {
       this.volley = this.links.length;
       this.volleyBell = this.target();
       // The whole set, on a bell that is already hot, is the end of it
-      this.volleyLeft = this.volley >= this.need && this.volleyBell >= 0 && this.heat[this.volleyBell]! >= FINISH_FROM ? this.volley : 0;
+      this.volleyLeft = this.volley >= this.need && this.volleyBell >= 0 && (this.isFinal() || this.heat[this.volleyBell]! >= FINISH_FROM) ? this.volley : 0;
       this.linkLeft = this.volley > 1 ? 0.12 : 0;
       ev.crack = this.volley;
+      ev.tooCold = this.volley >= this.need && this.volleyLeft === 0;
       return;
     }
     if (this.linkLeft > 0) return;
@@ -596,7 +660,30 @@ export class LaunchSim {
     ev.batted.push({ id, bell: bell.id });
   }
 
+  private stepTrait(dt: number): void {
+    if (this.trait === 'cracked') {
+      for (const b of this.bells()) this.heat[b.id] = Math.max(0, this.heat[b.id]! - CRACK_RATE * dt);
+    }
+    if (this.trait === 'rough' && (this.roughIn -= dt) <= 0) {
+      this.roughIn = 1.5 + Math.random();
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 2.4;
+      this.field.injectRadialImpulse(Math.cos(a) * r, Math.sin(a) * r, 0.75, 0.85);
+      this.roughAt = { x: Math.cos(a) * r, z: Math.sin(a) * r };
+    }
+  }
+  /** Where the rough water last heaved; cleared by whoever draws it. */
+  roughAt: { x: number; z: number } | null = null;
+
+  /** The toy an ordered bell wants next, or -1. */
+  nextInOrder(): number {
+    if (this.order.length === 0 || !this.complete()) return -1;
+    const last = this.links[this.links.length - 1];
+    return this.order[last === undefined ? 0 : this.order.indexOf(last) + 1] ?? -1;
+  }
+
   private stepMelt(dt: number): void {
+    if (this.isFinal()) return;
     const hung = this.hung();
     let gone = 0;
     for (const b of hung) {
@@ -729,6 +816,8 @@ export class LaunchSim {
     }
 
     const resting = (this.bellRest.get(e.id) ?? 0) > 0;
+    // While you look for the next one a fussy bell wants, the rest drift down slowly
+    if (this.order.length > 0 && this.links.length > 0 && !this.inbound.has(e.id)) e.vy += GRAVITY * 0.6 * dt;
     const bells = resting ? [] : this.bells();
     const rung = fly(e, bells, dt);
     const due = this.inbound.get(e.id);
@@ -807,15 +896,26 @@ export class LaunchSim {
 
   /** Everything a hit does to the bell and the round, whoever or whatever made it. */
   private strike(id: number, index: number, n: number, speed: number, ev: LaunchEvents, extra: boolean): void {
-    const bell = this.state.bells[index]!;
+    const bell = this.bellById(index);
     const b = getBellBodyPos(bell);
     this.chain++;
     this.fires = Math.min(this.need, this.fires + 1);
     if (this.state.enemies.length + this.toSpawn < this.need) {
       if (this.toSpawn++ === 0) this.spawnIn = 0.45;
     }
+    if (index === GREAT_ID) {
+      if (!extra && n >= this.need && this.volleyLeft > 0 && --this.volleyLeft === 0) {
+        this.greatRings++;
+        this.heat[GREAT_ID] = Math.min(0.99, this.greatRings / GREAT_CHAINS);
+        ev.greatRang = this.greatRings;
+      }
+      bell.angVel = 0;
+      ev.rings.push({ x: b.x, y: b.y - 0.6, z: b.z + 1.2, bell: index, id, chain: this.chain, speed });
+      return;
+    }
     // Bigger volleys hit hotter
-    this.heat[index] = Math.max(this.heat[index]!, Math.min(HOT, this.heat[index]! + (HOT / (this.need - 1)) * (1 + 0.15 * (n - 1))));
+    const gain = this.trait === 'thick' ? 0.28 : 1;
+    this.heat[index] = Math.max(this.heat[index]!, Math.min(HOT, this.heat[index]! + gain * (HOT / (this.need - 1)) * (1 + 0.15 * (n - 1))));
     if (!extra && index === this.volleyBell && n >= this.need && this.volleyLeft > 0) {
       // Each shot of the full chain drives it further, and the last one breaks it
       this.volleyLeft--;
@@ -842,7 +942,7 @@ export class LaunchSim {
   }
 
   private ring(e: EnemyState, index: number, ev: LaunchEvents): void {
-    const bell = this.state.bells[index]!;
+    const bell = this.bellById(index);
     const b = getBellBodyPos(bell);
     const speed = Math.hypot(e.vx, e.vy, e.vz);
     this.inbound.delete(e.id);

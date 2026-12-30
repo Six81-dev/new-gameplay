@@ -230,6 +230,33 @@ export class LaunchSound {
     this.tone(NOTES[8]! * 1.5, NOTES[8]! * 1.5, 0.05, 0.7, 0.07, 0.6);
   }
 
+  /** Bronze running up into the great bell. */
+  pour(): void {
+    this.burst(300, 1500, 0.16, 1.7, 0.4);
+    this.tone(NOTES[0]! / 2, NOTES[3]! / 2, 0.16, 2.4, 0, 0.6);
+  }
+
+  /** The great bell. Everything about it is low and long. */
+  great(full: boolean): void {
+    const f = NOTES[0]! / 2;
+    for (const [ratio, amp, decay] of PARTIALS) this.tone(f * ratio, f * ratio, amp * (full ? 0.55 : 0.2), decay * (full ? 2 : 0.7), 0, 0.9);
+    if (full) this.tone(55, 48, 0.4, 2.2);
+  }
+
+  /** One note for each great bell cast so far, slowest and biggest last. */
+  peal(count: number): void {
+    const tune = [0, 2, 3, 5, 4, 3, 5, 8];
+    for (let i = 0; i < Math.min(count, tune.length); i++) {
+      const f = NOTES[tune[i]!]!;
+      for (const [ratio, amp, decay] of PARTIALS) this.tone(f * ratio, f * ratio, amp * 0.36, decay, i * 0.42, 0.7);
+    }
+  }
+
+  /** The bell did not want that one. */
+  wrong(): void {
+    this.tone(220, 150, 0.16, 0.28, 0, 0.2, 'triangle');
+  }
+
   /** Out of the bronze, shining. */
   gilded(): void {
     [0, 2, 4, 5, 7].forEach((n, i) => {

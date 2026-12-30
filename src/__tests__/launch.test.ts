@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CREST, DIP_S, HOT, LaunchSim, TOY, makeBells, swellAt } from '../launch/launchSim';
+import { CREST, DIP_S, HOT, GREAT_CHAINS, LaunchSim, POURS, type Trait, TOY, makeBells, swellAt } from '../launch/launchSim';
 import { createInitialSimState, getWaveField } from '../sim/stepSim';
 
 const DT = 1 / 60;
 
 /** With the whole set already in the pool unless `fresh`. */
-function toy(round = 2, fresh = false) {
+function toy(round = 3, fresh = false) {
   const state = createInitialSimState('trials', 1);
   state.phase = 'playing';
   state.bells = makeBells(state.bells[0]!);
@@ -19,8 +19,10 @@ function toy(round = 2, fresh = false) {
 
 describe('Launch toy', () => {
   /** Someone playing the whole loop, with sloppy timing. `skill` 0..1. */
-  function play(round: number, skill: number, seconds = 90) {
+  function play(round: number, skill: number, seconds = 90, trait: Trait = 'plain') {
     const { state, sim, go } = toy(round, true);
+    sim.traits[round] = trait;
+    sim.reset(round);
     let seed = 11;
     const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     let hold = 0;
@@ -40,7 +42,10 @@ describe('Launch toy', () => {
       const wet = state.enemies.filter((e) => sim.tappable(e) && e.vy < 5);
       if (hold > 0) hold -= DT;
       else if (wet.length > 0) {
-        if (wait <= 0) { wait = 0.22 + (1 - skill) * 0.35; if (rnd() < 0.7 + 0.3 * skill) tap = wet.sort((a, b) => a.y - b.y)[0]!.id; }
+        if (wait <= 0) { wait = 0.22 + (1 - skill) * 0.35; if (rnd() < 0.7 + 0.3 * skill) {
+          const want = sim.nextInOrder();
+          tap = (want < 0 ? wet.sort((a, b) => a.y - b.y)[0] : wet.find((e) => e.id === want))?.id;
+        } }
       } else if (sim.links.length === 0 && wait < -0.3) {
         const f = state.enemies.filter((e) => !e.airborne);
         if (f.length > 0) {
@@ -61,15 +66,14 @@ describe('Launch toy', () => {
       best = Math.max(best, sim.chain);
       for (const e of state.enemies) far = Math.max(far, e.airborne ? 0 : Math.hypot(e.x, e.z));
     }
-    return { round, skill, t: Math.round(t), melted: sim.done(), best, swells, perSwell: +(thrown / swells).toFixed(1), perVolley: +(shots / volleys).toFixed(1), far: +far.toFixed(1), heat: sim.heat.map((h) => +h.toFixed(2)) };
+    return { round, skill, trait, t: Math.round(t), melted: sim.done(), best, swells, perSwell: +(thrown / swells).toFixed(1), perVolley: +(shots / volleys).toFixed(1), far: +far.toFixed(1), heat: sim.heat.map((h) => +h.toFixed(2)) };
   }
 
   it('can be played round the whole loop, better the better you are', () => {
-    const rows = [[0, 0.2], [0, 0.6], [0, 1], [1, 0.6], [2, 0.6], [2, 1], [3, 1]].map(([r, k]) => play(r!, k!, 240));
+    const rows = ([[0, 0.2], [0, 0.6], [1, 0.6], [2, 0.6], [3, 0.6], [4, 0.6], [5, 0.6], [5, 1], [2, 0.6, 'thick'], [2, 0.6, 'cracked'], [2, 0.6, 'order'], [2, 0.6, 'rough']] as Array<[number, number, Trait?]>).map(([r, k, tr]) => play(r, k, 300, tr));
     console.log(rows.map((r) => JSON.stringify(r)).join('\n'));
     expect(rows[1]!.melted).toBe(true);
-    expect(rows[3]!.melted).toBe(true);
-    expect(rows[5]!.melted).toBe(true);
+    for (const r of rows) expect(r.melted, JSON.stringify(r)).toBe(true);
   }, 90_000);
 
   it('raises a real mound that gathers things and throws them together', () => {
@@ -206,7 +210,7 @@ describe('Launch toy', () => {
 
   it('melts only when the whole set is chained at a hot bell', () => {
     const chain = (n: number, heat: number) => {
-      const { state, sim, go } = toy(2);
+      const { state, sim, go } = toy(3);
       sim.heat[0] = heat;
       state.enemies.forEach((e, i) => Object.assign(e, { airborne: i < n, y: i < n ? 3 + i * 0.2 : 0, vy: i < n ? 3 : 0 }));
       for (let i = 0; i < 60 * 8; i++) go(false, 0, 0, i % 8 === 0 && i / 8 < n ? i / 8 + 1 : undefined);
@@ -241,7 +245,7 @@ describe('Launch toy', () => {
 
   describe('gilded toys', () => {
     /** Taps one toy in the air and counts what it does. */
-    const fire = (id: number, gilt: boolean, round = 2) => {
+    const fire = (id: number, gilt: boolean, round = 3) => {
       const { state, sim, go } = toy(round);
       if (gilt) sim.gilded.add(id);
       const e = state.enemies[id - 1]!;
@@ -279,7 +283,7 @@ describe('Launch toy', () => {
       };
       expect(linkTime(true)).toBeGreaterThan(linkTime(false) * 1.5);
       const lift = (gilt: number | null): number => {
-        const { state, sim, go } = toy(3);
+        const { state, sim, go } = toy(4);
         if (gilt) sim.gilded.add(gilt);
         const at = [[-2.4, 1], [-2.4, 2], [-2, -1.6], [2.2, -1.8], [0.2, 0.5], [2.4, 2]];
         // Too quick for the swell to gather anything
@@ -322,6 +326,42 @@ describe('Launch toy', () => {
     });
   });
 
+  it('deals every odd bell once a run, and never first or last', () => {
+    const { sim } = toy(0);
+    for (let k = 0; k < 20; k++) {
+      sim.deal();
+      expect(sim.traits[0]).toBe('plain');
+      expect(sim.traits[POURS]).toBe('plain');
+      expect([...sim.traits.slice(1, POURS)].sort()).toEqual(['cracked', 'order', 'rough', 'thick']);
+    }
+  });
+
+  it('rings the great bell with three full chains and nothing less', () => {
+    const { state, sim, go } = toy(POURS);
+    expect(sim.offer()).toEqual([]);
+    const chain = (n: number): void => {
+      state.enemies.forEach((e, i) => Object.assign(e, { airborne: i < n, y: i < n ? 3 + i * 0.2 : 0, x: 0, z: 0.5, vy: i < n ? 3 : 0, vx: 0, vz: 0 }));
+      for (let i = 0; i < 60 * 7; i++) go(false, 0, 0, i % 8 === 0 && i / 8 < n ? i / 8 + 1 : undefined);
+    };
+    chain(4);
+    expect(sim.greatRings).toBe(0);
+    for (let k = 1; k <= GREAT_CHAINS; k++) { chain(6); expect(sim.greatRings).toBe(k); }
+    expect(sim.done()).toBe(true);
+  }, 30_000);
+
+  it('takes toys only in the order a fussy bell shows', () => {
+    const { state, sim, go } = toy(3);
+    sim.order = [3, 1, 2, 5, 4];
+    for (const e of state.enemies) Object.assign(e, { airborne: true, y: 4, vy: 3 });
+    expect(sim.nextInOrder()).toBe(3);
+    go(false, 0, 0, 3);
+    go(false, 0, 0, 2);
+    expect(sim.events.wrong).toBe(2);
+    expect(sim.links).toEqual([3]);
+    for (const id of [1, 2, 5, 4]) go(false, 0, 0, id);
+    expect(sim.links).toEqual([3, 1, 2, 5, 4]);
+  });
+
   it('ends the run once everything is back in the water', () => {
     const { state, sim, go } = toy();
     Object.assign(state.enemies[0]!, { airborne: true, y: 3, vy: 2 });
@@ -333,7 +373,7 @@ describe('Launch toy', () => {
   });
 
   it('settles back within reach with nothing lost', () => {
-    const { state, sim, go } = toy(2);
+    const { state, sim, go } = toy(3);
     let seed = 5;
     const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     let x = 0;

@@ -214,7 +214,7 @@ export class Molten {
   readonly light = new THREE.PointLight(0xff5a1e, 0, 13, 2);
   /** Where metal met water this frame. */
   readonly hits: Array<{ x: number; z: number; size: number }> = [];
-  private readonly drops: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number; cool: number }> = [];
+  private readonly drops: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number; cool: number; up?: number }> = [];
 
   constructor() {
     this.mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), new THREE.MeshBasicMaterial(), DROPS);
@@ -230,12 +230,22 @@ export class Molten {
     this.drops.push({ ...from, vx: (to.x - from.x) / t, vy, vz: (to.z - from.z) / t, r, cool: 0 });
   }
 
+  /** Sends a gob up out of the pool so that it is taken in at `to`. */
+  rise(from: P3, to: P3, r: number, t: number): void {
+    if (this.drops.length >= DROPS) return;
+    this.drops.push({ ...from, vx: (to.x - from.x) / t, vy: (to.y - from.y) / t + 4.9 * t, vz: (to.z - from.z) / t, r, cool: 0, up: t });
+  }
+
   update(dt: number, level: number): void {
     this.hits.length = 0;
     let n = 0;
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i]!;
-      const wet = d.y < level;
+      if (d.up !== undefined && (d.up -= dt) <= 0) {
+        this.drops.splice(i, 1);
+        continue;
+      }
+      const wet = d.up === undefined && d.y < level;
       if (wet) {
         d.cool += dt * 1.1;
         d.vx *= 0.93;
@@ -246,7 +256,7 @@ export class Molten {
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.z += d.vz * dt;
-      if (!wet && d.y < level) this.hits.push({ x: d.x, z: d.z, size: d.r });
+      if (!wet && d.up === undefined && d.y < level) this.hits.push({ x: d.x, z: d.z, size: d.r });
       if (d.cool >= 1) {
         this.drops.splice(i, 1);
         continue;
