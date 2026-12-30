@@ -1298,7 +1298,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         <div class="antinode-mode-row">
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="demo" style="border-color:rgba(228,190,130,0.68);color:#f3e6ca;">Watch Live Demo</button>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="cycleQuality" data-el="titleQualityBtn">Quality: Balanced</button>
-          <a class="antinode-btn antinode-btn-quiet" href="./index.html" data-el="menuLink" style="text-decoration:none;">All games</a>
+          <a class="antinode-btn antinode-btn-quiet" href="./index.html" data-el="menuLink" style="text-decoration:none;border-color:rgba(228,190,130,0.68);color:#f3e6ca;">Main menu</a>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
         </div>
         <div class="antinode-legend-pill">
@@ -1360,6 +1360,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
 
         <div class="antinode-card-actions">
           <button type="button" class="antinode-btn antinode-btn-primary" data-action="resume">Resume</button>
+          <a class="antinode-btn" href="./index.html" data-el="menuLink" style="text-decoration:none;">Main menu</a>
           <button type="button" class="antinode-btn" data-action="demo">How It Works · Live Demo</button>
           <button type="button" class="antinode-btn" data-action="restart">Restart</button>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
@@ -1393,6 +1394,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
 
         <div class="antinode-card-actions">
           <button type="button" class="antinode-btn antinode-btn-primary" data-action="restart">Play Again</button>
+          <a class="antinode-btn" href="./index.html" data-el="menuLink" style="text-decoration:none;">Main menu</a>
           <button type="button" class="antinode-btn" data-action="leaderboard">Leaderboard</button>
         </div>
       </div>

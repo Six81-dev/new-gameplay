@@ -165,7 +165,7 @@
       </div>
     </div>
     <script>
-      // Opened inside the start screen, "All games" closes this instead of loading another copy of it
+      // Opened inside the start screen, "Main menu" closes this instead of loading another copy of it
       document.addEventListener('click', (e) => {
         if (parent === self || !e.target.closest('[data-el="menuLink"]')) return;
         e.preventDefault();
