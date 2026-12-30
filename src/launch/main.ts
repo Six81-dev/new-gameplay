@@ -11,11 +11,11 @@ import { WORLD_CONSTANTS } from '../sim/types';
 import { GreatBell } from './greatBell';
 import { ITEM_COLORS, Items, TOYS } from './items';
 import { CREST, DIP_S, FINISH_FROM, GRAVITY, GREAT_CHAINS, LaunchSim, MAX_ITEMS, makeBells, POURS, type Trait } from './launchSim';
+import { Fluid } from './fluid';
 import { HotBell, Lightning, Molten, Steam } from './forgeVfx';
 import { LaunchSound } from './launchSound';
 
 const DT = WORLD_CONSTANTS.FIXED_DT;
-const DOTS = 200;
 /** Your fingertip hides the spot it touches, so the swell rises just beyond it. */
 const FINGER_LEAD = -0.35;
 
@@ -66,12 +66,6 @@ function pose(camera: THREE.PerspectiveCamera, aspect: number): void {
 // ---- things this toy has no use for
 const HIDE = /^(EnemyMeshPool|RimHammer_|BrassStylusRig|StylusFootprintRing|SanctuaryBrazier|FallenCorniceBlocks|CompassInlays|OculusSunShaft|DiegeticVortexRibbon)/;
 
-const dotMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
-const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 7, 6), dotMat, DOTS);
-dots.frustumCulled = false;
-dots.count = 0;
-const DRIP = new THREE.Color(0.75, 0.95, 1.25);
-
 // ---- each finished round moves the evening on
 const SKIES = [
   { dir: [-0.62, 0.42, -0.66], key: '#ffb070', power: 4.6, fill: '#7f9fe0', fillPower: 0.95, top: '#1d3a78', horizon: '#ff9a5c', fog: '#c98a6a', exposure: 1.16, clouds: 0.75 },
@@ -91,6 +85,15 @@ const items = new Items();
 const bronze = new THREE.Color(1, 0.36, 0.05);
 const hotBells: HotBell[] = [];
 const steamTint = new THREE.Color();
+/** Absent only where the device cannot draw into the kind of buffer it needs. */
+let fluid: Fluid | undefined;
+const oldSplash: THREE.Object3D[] = [];
+const fluidSun = new THREE.Vector3();
+const fluidKey = new THREE.Color();
+const fluidTop = new THREE.Color();
+const fluidLow = new THREE.Color();
+const boltColor = new THREE.Color(0.35, 0.62, 1.4);
+const hotColor = new THREE.Color(1.5, 0.36, 0.06);
 let water: THREE.Object3D | undefined;
 let shock: THREE.Object3D | undefined;
 const sideBells: THREE.Object3D[] = [];
@@ -130,6 +133,11 @@ const engine = createRenderEngine(canvas, {
   sky,
   fires: () => flames,
   glows: () => items.lights,
+  overWater: (camera) => {
+    // The older splash meshes stay only on devices that cannot run this
+    for (const o of oldSplash) o.removeFromParent();
+    return (fluid = new Fluid(camera));
+  },
   tweakMood(rig) {
     const k = SKIES[round % SKIES.length]!;
     sky.clouds = k.clouds;
@@ -148,6 +156,7 @@ const engine = createRenderEngine(canvas, {
     const drop: THREE.Object3D[] = [];
     for (const scene of [opaqueScene, waterVfxScene]) scene.traverse((o) => { if (HIDE.test(o.name)) drop.push(o); });
     for (const o of drop) o.removeFromParent();
+    waterVfxScene.traverse((o) => { if (/^(CrownPlume_|MieDropletPool)/.test(o.name)) oldSplash.push(o); });
     opaqueScene.traverse((o) => {
       if (/^BellAnchor_[12]_/.test(o.name)) sideBells.push(o);
       if (/^BellAnchor_0_/.test(o.name)) midBell = o;
@@ -163,7 +172,7 @@ const engine = createRenderEngine(canvas, {
     for (const o of sideBells) o.visible = false;
     // Lights belong with the stone and metal they fall on
     opaqueScene.add(great.group, items.group, molten.mesh, molten.light, bolts.light);
-    waterVfxScene.add(great.outline, dots, bolts.group, steam.mesh);
+    waterVfxScene.add(great.outline, bolts.group, steam.mesh);
     water = waterVfxScene.getObjectByName('BasinWaterSurface');
     shock = waterVfxScene.getObjectByName('DiegeticTriadShockwave');
   },
@@ -345,10 +354,15 @@ try {
   // Private windows may refuse storage
 }
 if (best > 1) bestEl.textContent = `Best ${best}`;
-const m = new THREE.Matrix4();
 
 // ---- wet things drip, dry ones smoke
-const drips: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number }> = [];
+const pos = (o: THREE.Object3D): { x: number; y: number; z: number } => ({ x: o.position.x, y: o.position.y, z: o.position.z });
+
+/** Hands this step's splashes to the liquid, and everything else to the engine. */
+function flushEvents(): void {
+  for (const s of state.events.spikes) fluid?.splash(s.x, s.z, sim.level, s.strength);
+  engine.processSimEvents(state);
+}
 let dripDue = 0;
 const sprays: Array<{ bell: number; left: number; size: number }> = [];
 function shed(dt: number): void {
@@ -364,9 +378,9 @@ function shed(dt: number): void {
     // Pouring off on the way up, then thinning out
     const rate = e.vy > 2 ? 1.6 : 0.45;
     for (let k = 0; k < n; k++) {
-      if (Math.random() > rate || drips.length >= DOTS) continue;
+      if (Math.random() > rate) continue;
       const j = (): number => (Math.random() - 0.5) * 0.55;
-      drips.push({ x: e.x + j(), y: e.y - 0.12 + j() * 0.5, z: e.z + j(), vx: e.vx * 0.4 + j(), vy: e.vy * 0.35, vz: e.vz * 0.4 + j(), r: 0.45 + Math.random() * 0.75 });
+fluid?.add(e.x + j(), e.y - 0.18 + j() * 0.4, e.z + j(), e.vx * 0.5 + j(), e.vy * 0.45, e.vz * 0.5 + j(), 0.035 + Math.random() * Math.random() * 0.06, 0.1);
     }
   }
   for (let i = sprays.length - 1; i >= 0; i--) {
@@ -377,24 +391,24 @@ function shed(dt: number): void {
     for (let k = 0; k < 3 + s.size * 45; k++) steam.puff(b.x + (Math.random() - 0.5) * 0.8, b.y - 1.6 + Math.random() * 0.6, b.z + 0.4, 0.75, 1.6, 0.45, 1.6);
     sprays.splice(i, 1);
   }
-  let c = 0;
-  for (let i = drips.length - 1; i >= 0; i--) {
-    const d = drips[i]!;
-    d.vy -= GRAVITY * dt;
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.z += d.vz * dt;
-    if (d.y < sim.level || d.z < -5.7) {
-      drips.splice(i, 1);
-      continue;
-    }
-    m.makeScale(d.r * 0.8, d.r * (1 + Math.min(2.2, Math.abs(d.vy) * 0.28)), d.r * 0.8).setPosition(d.x, d.y, d.z);
-    dots.setMatrixAt(c, m);
-    dots.setColorAt(c++, DRIP);
+  if (!fluid) return;
+  const field = getWaveField(state);
+  fluid.step(dt, (x, z) => field.sampleHeight(x, z) + sim.level);
+  // A patter of rings where it comes down
+  let rings = 0;
+  for (const l of fluid.landings) {
+    if (l.r < 0.05 || rings >= 5 || Math.random() > 0.3) continue;
+    rings++;
+    field.injectRadialImpulse(l.x, l.z, -0.05 - l.r * 0.35, 0.28);
   }
-  dots.count = c;
-  dots.instanceMatrix.needsUpdate = true;
-  if (dots.instanceColor) dots.instanceColor.needsUpdate = true;
+  const k = SKIES[round % SKIES.length]!;
+  fluidSun.set(k.dir[0], k.dir[1], k.dir[2]).normalize();
+  fluidKey.set(k.key).multiplyScalar(k.power * 0.34);
+  fluid.setSky(fluidSun, fluidKey, fluidTop.set(k.top), fluidLow.set(k.horizon));
+  const lights: Array<{ x: number; y: number; z: number; color: THREE.Color; power: number }> = [...items.lights];
+  if (bolts.light.intensity > 1) lights.push({ ...pos(bolts.light), color: boltColor, power: bolts.light.intensity * 0.055 });
+  if (molten.light.intensity > 1) lights.push({ ...pos(molten.light), color: hotColor, power: molten.light.intensity * 0.05 });
+  fluid.setLights(lights);
 }
 
 /** The ring over the swell closes as it rises and turns gold on the crest. */
@@ -487,7 +501,7 @@ function runForge(real: number, dt: number): void {
 function openChoice(ids: number[]): void {
   sim.show(ids);
   interp.reset();
-  drips.length = 0;
+  fluid?.clearAll();
   sprays.length = 0;
   say('');
   cards.replaceChildren(...ids.map((id) => {
@@ -582,7 +596,7 @@ function nextRound(): void {
   interp.reset();
   engine.clearVfx();
   molten.clear();
-  drips.length = 0;
+  fluid?.clearAll();
   sprays.length = 0;
   steam.clear();
   bolts.clear();
@@ -616,7 +630,7 @@ function runFinale(real: number): void {
       state.events.spikes.push({ x: Math.cos(a) * 2.9, z: Math.sin(a) * 2.9, strength: 1.1, deadCenter: true } as (typeof state.events.spikes)[number]);
       sparks(Math.cos(a * 1.3) * 3.2, 4.5 + (k % 4) * 0.9, -3.6 + Math.sin(a) * 1.4, 2);
       if (k % 9 === 0) { great.hit(0.9); sound.great(true); }
-      engine.processSimEvents(state);
+      flushEvents();
       state.events.spikes.length = 0;
       state.events.sparkBursts.length = 0;
     }
@@ -783,14 +797,14 @@ function handleEvents(): void {
   for (const c of ev.cooled) {
     const b = sim.bellById(c.bell);
     // Spray arcs up onto the metal and flashes off as steam
-    for (let i = 0; i < Math.min(26, 6 + c.loss * 130) && drips.length < DOTS; i++) {
+    for (let i = 0; i < Math.min(34, 10 + c.loss * 150); i++) {
       const t = 0.5 + Math.random() * 0.25;
       const tx = b.x + (Math.random() - 0.5) * 1.0;
       const ty = b.y - 1.5 + (Math.random() - 0.5) * 0.9;
       const tz = b.z + 0.3;
       const x = c.x + (Math.random() - 0.5) * 0.5;
       const z = c.z + (Math.random() - 0.5) * 0.5;
-      drips.push({ x, y: 0.2, z, vx: (tx - x) / t, vy: (ty - 0.2) / t + 0.5 * GRAVITY * t, vz: (tz - z) / t, r: 0.6 + Math.random() * 0.8 });
+fluid?.add(x, 0.2, z, (tx - x) / t, (ty - 0.2) / t + 0.5 * GRAVITY * t, (tz - z) / t, 0.045 + Math.random() * 0.05, 0.3);
     }
     sprays.push({ bell: c.bell, left: 0.6, size: c.loss });
     if (!toldCool && c.loss > 0.04) {
@@ -842,7 +856,7 @@ function handleEvents(): void {
   }
   if (ev.skips) sound.skip();
   if (ev.knocks) sound.knock();
-  engine.processSimEvents(state);
+  flushEvents();
 }
 
 let last = 0;

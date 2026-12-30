@@ -7,6 +7,7 @@
  * and strict non-feedback N8AO -> opaqueCopyRT -> Water/VFX -> Bloom(1.30) -> AgX+CDL -> SMAA/Grain stack.
  */
 
+import type { Pass } from 'postprocessing';
 import * as THREE from 'three';
 import type {
   CameraMotion,
@@ -106,6 +107,8 @@ export interface EngineStaging {
   sky?: { clouds: number };
   /** Per-brazier strength 0..1, read every frame. */
   fires?: () => readonly number[];
+  /** A pass drawn over the finished water, before bloom and tone mapping. */
+  overWater?: (camera: THREE.PerspectiveCamera) => Pass;
   /** Up to six small coloured lights the water picks up, read every frame. */
   glows?: () => ReadonlyArray<{ x: number; y: number; z: number; color: THREE.Color; power: number }>;
 }
@@ -926,6 +929,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement, staging: EngineSta
         camera,
         tier,
         canUseHalfFloat,
+        ...(staging.overWater && canUseHalfFloat ? { overWater: staging.overWater(camera) } : {}),
         onBindOpaque: (colorTex, depthTex) => {
           if (!waterMat) return;
           const wu = waterMat.uniforms as WaterUniforms;

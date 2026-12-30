@@ -196,6 +196,8 @@ export interface PostStackOptions {
   tier: QualityTier;
   canUseHalfFloat: boolean;
   onBindOpaque: (colorTex: THREE.Texture, depthTex: THREE.Texture | null) => void;
+  /** An optional pass over the finished water, before bloom. */
+  overWater?: Pass;
 }
 
 export function createPostStack(opts: PostStackOptions): PostStack {
@@ -277,6 +279,7 @@ export function createPostStack(opts: PostStackOptions): PostStack {
     },
   );
   composer.addPass(waterVfxPass);
+  if (opts.overWater) composer.addPass(opts.overWater);
 
   // -------------------------------------------------------------------------
   // Pass C: Bloom(1.30) -> AgX -> AgXPunchyCDL -> SMAA -> CA(desktop) -> Vignette -> Grain -> Grayscale
