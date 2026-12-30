@@ -996,6 +996,16 @@ function frame(now: number): void {
   });
 }
 
+// The way back to the start screen, where there is one
+const menu = document.getElementById('menu') as HTMLAnchorElement;
+menu.hidden = !/\/launch(\.html)?$/.test(window.location.pathname);
+menu.addEventListener('click', (e) => {
+  if (window.parent === window) return;
+  e.preventDefault();
+  sound.suspend(true);
+  window.parent.postMessage('antinode-menu', '*');
+});
+
 async function boot(): Promise<void> {
   await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))); // let "Filling the pool" paint
   await engine.init(state);

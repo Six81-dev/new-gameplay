@@ -1298,6 +1298,7 @@ export function createHud(root: HTMLElement, callbacks: HudCallbacks): HudView {
         <div class="antinode-mode-row">
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="demo" style="border-color:rgba(228,190,130,0.68);color:#f3e6ca;">Watch Live Demo</button>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="cycleQuality" data-el="titleQualityBtn">Quality: Balanced</button>
+          <a class="antinode-btn antinode-btn-quiet" href="./index.html" data-el="menuLink" style="text-decoration:none;">All games</a>
           <button type="button" class="antinode-btn antinode-btn-quiet" data-action="leaderboard">Leaderboard</button>
         </div>
         <div class="antinode-legend-pill">

@@ -4,11 +4,21 @@
 
 **Current Status:** **Playable Build Complete — Verified (Desktop + Phone/Touch + 7-Chapter 3D Explainer Theater + Live Graphics Quality Toggle, 0 Errors, 48/48 Tests Passing)**
 
+### Two games, one engine
+
+| Page | Game |
+|---|---|
+| `index.html` | Start screen |
+| `launch.html` | **Great Bell**: raise swells, chain toys with lightning, melt bells and cast a giant one (`src/launch/`) |
+| `defend.html` | **Defend the pool**: the original game described below |
+
+Links with `?wave=N` still open the original game at that wave.
+
 ### Quick Start
 ```bash
 npm install
 npm run dev       # Start local dev server (http://localhost:5173)
-npm test          # Run 48 deterministic simulation, camera, boss, touch FSM & explainer Vitest tests
+npm test          # Run the simulation, camera, boss, touch, explainer and Great Bell tests
 npm run build     # Typecheck + production bundle -> dist/
 ```
 
