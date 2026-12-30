@@ -196,6 +196,8 @@ export interface PostStackOptions {
   tier: QualityTier;
   canUseHalfFloat: boolean;
   onBindOpaque: (colorTex: THREE.Texture, depthTex: THREE.Texture | null) => void;
+  /** An optional pass over the finished water, before bloom. */
+  overWater?: Pass;
 }
 
 export function createPostStack(opts: PostStackOptions): PostStack {
@@ -277,6 +279,7 @@ export function createPostStack(opts: PostStackOptions): PostStack {
     },
   );
   composer.addPass(waterVfxPass);
+  if (opts.overWater) composer.addPass(opts.overWater);
 
   // -------------------------------------------------------------------------
   // Pass C: Bloom(1.30) -> AgX -> AgXPunchyCDL -> SMAA -> CA(desktop) -> Vignette -> Grain -> Grayscale
@@ -294,6 +297,18 @@ export function createPostStack(opts: PostStackOptions): PostStack {
     radius: 0.72,
     levels: tier === 'mobile' ? 5 : 7,
   });
+  // One invalid pixel in the bloom chain spreads into a black square, and phone GPUs differ in
+  // what they make of edge-case shader maths. Drop such pixels before anything blurs them.
+  const bright = bloom.luminanceMaterial;
+  const guarded = bright.fragmentShader.replace(
+    'vec4 texel=texture2D(inputBuffer,vUv);',
+    `vec4 texel=texture2D(inputBuffer,vUv);
+    bvec3 sane=bvec3(texel.r>=0.0&&texel.r<=65000.0,texel.g>=0.0&&texel.g<=65000.0,texel.b>=0.0&&texel.b<=65000.0);
+    texel=all(sane)?min(texel,vec4(200.0)):vec4(0.0,0.0,0.0,1.0);`,
+  );
+  if (guarded === bright.fragmentShader) console.warn('Bloom guard did not apply');
+  bright.fragmentShader = guarded;
+  bright.needsUpdate = true;
 
   const toneMapping = new ToneMappingEffect({
     blendFunction: BlendFunction.SRC,

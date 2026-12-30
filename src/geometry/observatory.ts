@@ -147,7 +147,12 @@ export function createObservatory(mats: PbrMaterialLibrary): ObservatoryRig {
   // 1. SUBMERGED SLATE BASIN FLOOR + BEVELED IVORY COMPASS INLAYS
   // =========================================================================
   const floorGeo = createBeveledCylinder(basinR + 0.32, basinR + 0.40, 0.28, 72, 0.025, 2);
-  scaleUv(floorGeo, 0.38, 0.38);
+  // Flat world-space texture coordinates: the lathe's own ones collapse in the slice where they
+  // wrap around, which showed as a dark wedge running from the middle of the pool to the south rim
+  const floorPos = floorGeo.attributes.position as THREE.BufferAttribute;
+  const floorUv = floorGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < floorPos.count; i++) floorUv.setXY(i, floorPos.getX(i) * 0.19, floorPos.getZ(i) * 0.19);
+  floorUv.needsUpdate = true;
   const waterFloorMesh = new THREE.Mesh(floorGeo, mats.slate);
   waterFloorMesh.name = 'BasinSlateFloor';
   waterFloorMesh.position.y = floorY - 0.14; // top face sits cleanly at y = -0.65 m

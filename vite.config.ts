@@ -12,6 +12,7 @@ export default defineConfig({
     sourcemap: false,
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
+      input: { index: 'index.html', launch: 'launch.html', defend: 'defend.html' },
       output: {
         manualChunks: {
           three: ['three'],

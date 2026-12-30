@@ -7,6 +7,7 @@
  * and strict non-feedback N8AO -> opaqueCopyRT -> Water/VFX -> Bloom(1.30) -> AgX+CDL -> SMAA/Grain stack.
  */
 
+import type { Pass } from 'postprocessing';
 import * as THREE from 'three';
 import type {
   CameraMotion,
@@ -95,6 +96,21 @@ export interface RenderEngine extends RenderDebugController {
   processSimEvents: (state: SimState) => void;
   getProjectedMetrics: (state: SimState) => ProjectedBasinMetrics;
   dispose: () => void;
+}
+
+/** Lets a small scene (see src/launch) reuse this engine with its own staging, light and camera. */
+export interface EngineStaging {
+  tweakMood?: (rig: MoodEnvRig) => void;
+  dress?: (parts: { opaqueScene: THREE.Scene; waterVfxScene: THREE.Scene }) => void;
+  /** Sets position, orientation and fov. */
+  pose?: (camera: THREE.PerspectiveCamera, aspect: number) => void;
+  sky?: { clouds: number };
+  /** Per-brazier strength 0..1, read every frame. */
+  fires?: () => readonly number[];
+  /** A pass drawn over the finished water, before bloom and tone mapping. */
+  overWater?: (camera: THREE.PerspectiveCamera) => Pass;
+  /** Up to six small coloured lights the water picks up, read every frame. */
+  glows?: () => ReadonlyArray<{ x: number; y: number; z: number; color: THREE.Color; power: number }>;
 }
 
 interface MoodWaterPalette {
@@ -306,7 +322,7 @@ function resolveQualitySpec(quality: GraphicsQuality, tier: QualityTier): Qualit
   };
 }
 
-export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
+export function createRenderEngine(canvas: HTMLCanvasElement, staging: EngineStaging = {}): RenderEngine {
   const tier = detectQualityTier();
   const isMobile = tier === 'mobile';
   let graphicsQuality: GraphicsQuality = loadGraphicsQuality(tier);
@@ -476,6 +492,20 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
   function applyCameraPose(time: number, shakeActive: boolean): void {
     const aspect = cssW / Math.max(cssH, 1);
 
+    if (staging.pose) {
+      camera.aspect = aspect;
+      staging.pose(camera, aspect);
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      steadyCamera.copy(camera);
+      if (shakeActive && trauma > 0.002) {
+        const amt = trauma * trauma;
+        camera.rotation.x += Math.sin(time * 31.7) * amt * 0.012;
+        camera.rotation.z += Math.sin(time * 39.1) * amt * 0.012;
+      }
+      return;
+    }
+
     if (cameraOverride !== null) {
       tmpTarget.set(cameraOverride.target[0], cameraOverride.target[1], cameraOverride.target[2]);
       tmpCamPos.set(cameraOverride.pos[0], cameraOverride.pos[1], cameraOverride.pos[2]);
@@ -632,6 +662,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     const prevBaked = bakedSceneEnv;
 
     const nextRig = createMoodEnvRig(renderer, mood);
+    staging.tweakMood?.(nextRig);
     moodRig = nextRig;
     opaqueScene.environment = nextRig.envMap;
     opaqueScene.environmentIntensity = MOOD_WATER_PALETTES[mood].envIntensity;
@@ -654,6 +685,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
     skyU.uSunDir!.value.copy(nextRig.keyDirection);
     skyU.uSunColor!.value.copy(nextRig.keyColor);
     skyU.uCloud!.value = mood === 'squall' ? 1.2 : mood === 'twilight' ? 0.7 : 0.4;
+    if (staging.sky) skyU.uCloud!.value = staging.sky.clouds;
     opaqueScene.background = nextRig.fogColor.clone().multiplyScalar(0.72);
 
     // Update brazier practical lights (decay = 2!)
@@ -887,6 +919,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
       triadShockwave.visible = false;
       waterVfxScene.add(triadShockwave);
 
+      staging.dress?.({ opaqueScene, waterVfxScene });
+
       // 8. Build post-processing stack (strict two-layer non-feedback order!)
       postStack = createPostStack({
         renderer,
@@ -895,6 +929,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
         camera,
         tier,
         canUseHalfFloat,
+        ...(staging.overWater && canUseHalfFloat ? { overWater: staging.overWater(camera) } : {}),
         onBindOpaque: (colorTex, depthTex) => {
           if (!waterMat) return;
           const wu = waterMat.uniforms as WaterUniforms;
@@ -1053,10 +1088,29 @@ export function createRenderEngine(canvas: HTMLCanvasElement): RenderEngine {
         wavePrevTex.needsUpdate = true;
       }
       (waterMat.uniforms as WaterUniforms).uWaveMix.value = prevWave ? waveMix : 1;
+      if (staging.glows) {
+        const gu = waterMat.uniforms as WaterUniforms;
+        const glows = staging.glows().slice(0, 6);
+        gu.uGlowCount.value = glows.length;
+        glows.forEach((g, i) => {
+          gu.uGlowPos.value[i]!.set(g.x, g.y, g.z, g.power);
+          gu.uGlowColor.value[i]!.copy(g.color);
+        });
+      }
       sky.material.uniforms.uTime!.value = time;
 
       // Update world geometry & VFX pools
       observatory.update(time, currentMood);
+      if (staging.fires) {
+        staging.fires().forEach((f, i) => {
+          const flame = observatory!.brazierFlames[i];
+          const light = observatory!.brazierLights[i];
+          if (!flame || !light) return;
+          flame.visible = f > 0.02;
+          flame.scale.multiplyScalar(f);
+          light.intensity *= f;
+        });
+      }
       mechanisms.updateFromSim(state, time, dt);
       // The aiming stylus means nothing in a close-up and tends to block the subject
       mechanisms.stylusGroup.visible = actionShots.getWeight() < 0.35;

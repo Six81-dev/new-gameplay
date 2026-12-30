@@ -47,7 +47,7 @@ void main() {
   float ring2 = exp(-r2Dist * r2Dist * 280.0) * 0.28 * uCharge;
 
   // Molten-bronze collar flare at 50% / 100% charge thresholds (iOS tactile parity!)
-  float flareRing = exp(-pow((r - 0.56) * 14.0, 2.0)) * uFlare;
+  float flareRing = exp(-(((r - 0.56) * 14.0) * ((r - 0.56) * 14.0))) * uFlare;
 
   vec3 bronze = vec3(0.84, 0.60, 0.28);
   vec3 hotBronze = vec3(1.55, 1.12, 0.56); // exceeds 1.30 cleanly on 100% peak flare
@@ -125,7 +125,7 @@ void main() {
   // Streaming aerated foam filaments traveling along current vector
   float stream = noise2(vec2(vUv.x * 11.0, vUv.y * 8.0 - uTime * 3.8)) * 0.6 +
                  noise2(vec2(vUv.x * 22.0 + 1.3, vUv.y * 16.0 - uTime * 6.2)) * 0.4;
-  float edgeFilaments = exp(-pow((across - 0.52) * 9.0, 2.0)) * 0.55;
+  float edgeFilaments = exp(-(((across - 0.52) * 9.0) * ((across - 0.52) * 9.0))) * 0.55;
 
   float foam = (widthFade * 0.52 + edgeFilaments) * lengthFade * (0.45 + 0.75 * stream);
   vec3 col = mix(vec3(0.68, 0.78, 0.85), vec3(1.38, 1.44, 1.50), uLocked * 0.65);
@@ -177,7 +177,7 @@ void main() {
 
   float ringR = mix(0.08, 0.94, uProgress);
   float w = mix(0.045, 0.095, uProgress);
-  float ring = exp(-pow((r - ringR) / w, 2.0));
+  float ring = exp(-(((r - ringR) / w) * ((r - ringR) / w)));
   float trailing = smoothstep(ringR - 0.24, ringR, r) * step(r, ringR) * 0.22;
 
   // Warm molten gold crest transitioning smoothly above bloom threshold 1.30 on early flash

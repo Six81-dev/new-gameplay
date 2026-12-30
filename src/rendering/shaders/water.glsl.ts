@@ -58,6 +58,10 @@ export interface WaterUniforms {
   uBrazierColor: THREE.IUniform<THREE.Color>;
   uBrazierIntensity: THREE.IUniform<number>;
   uBrazierPos: THREE.IUniform<THREE.Vector3>;
+  uGlowCount: THREE.IUniform<number>;
+  /** xyz and strength of small lights floating on or above the water. */
+  uGlowPos: THREE.IUniform<THREE.Vector4[]>;
+  uGlowColor: THREE.IUniform<THREE.Color[]>;
   uVortexInfo: THREE.IUniform<THREE.Vector4>; // x, z, gamma, coreRadius
   uVortexLockGlint: THREE.IUniform<number>;
   uConvergenceNodes: THREE.IUniform<THREE.Vector4[]>; // 4 x (x, z, intensity, 0)
@@ -181,6 +185,9 @@ uniform float uCausticStrength;
 uniform float uRainIntensity;
 uniform float uOverdrive;
 
+uniform int uGlowCount;
+uniform vec4 uGlowPos[6];
+uniform vec3 uGlowColor[6];
 uniform vec3 uBrazierColor;
 uniform float uBrazierIntensity;
 uniform vec3 uBrazierPos;
@@ -316,7 +323,7 @@ vec2 rainRippleGrad(vec2 xz, float t) {
   vec2 d = local - jitter;
   float dist = length(d) + 1e-4;
   float ring = sin((dist - phase * 0.46) * 42.0);
-  float env = exp(-pow((dist - phase * 0.46) * 14.0, 2.0)) * (1.0 - phase) * smoothstep(0.02, 0.14, phase);
+  float env = exp(-(((dist - phase * 0.46) * 14.0) * ((dist - phase * 0.46) * 14.0))) * (1.0 - phase) * smoothstep(0.02, 0.14, phase);
   return (d / dist) * ring * env * 0.055;
 }
 
@@ -620,6 +627,19 @@ void main() {
   vec3 color = mix(refracted, envRefl * filmColor, clamp(fresnel * 0.94, 0.0, 0.92));
   color += keySpec + brazierSpec;
 
+  // Glowing things: a pool of colour in the water under each, and a rippling streak towards the eye
+  vec3 glowR = reflect(-V, N);
+  for (int i = 0; i < 6; i++) {
+    if (i >= uGlowCount) break;
+    vec3 toG = uGlowPos[i].xyz - vWorldPos;
+    float g2 = dot(toG, toG);
+    float gd = sqrt(max(g2, 1e-4));
+    float aim = dot(glowR, toG) / gd;
+    float streak = exp((aim - 1.0) * 26.0) / (1.0 + g2 * 0.10);
+    float under = exp(-g2 * 0.85) * 0.55 + 0.16 / (1.0 + g2 * 1.6);
+    color += uGlowColor[i] * uGlowPos[i].w * (streak * 1.25 + under * (0.55 + 0.45 * N.y));
+  }
+
   // -------------------------------------------------------------------------
   // WAVE-SOUP READABILITY HIERARCHY:
   //  - Calm & medium ripples stay crystal-clear dark obsidian-slate
@@ -659,8 +679,8 @@ void main() {
     if (node.z > 0.01) {
       float nd = length(vWorldPos.xz - node.xy);
       float grow = fract(uTime * 1.6 + float(i) * 0.37);
-      float target = exp(-pow((nd - 0.30) * 22.0, 2.0));
-      float closing = exp(-pow((nd - mix(0.95, 0.30, grow)) * 16.0, 2.0)) * grow;
+      float target = exp(-(((nd - 0.30) * 22.0) * ((nd - 0.30) * 22.0)));
+      float closing = exp(-(((nd - mix(0.95, 0.30, grow)) * 16.0) * ((nd - mix(0.95, 0.30, grow)) * 16.0))) * grow;
       float core = exp(-nd * nd * 190.0);
       vec3 nodeGlow = vec3(1.55, 1.18, 0.62);
       color += nodeGlow * (target * 0.55 + closing * 0.42 + core * 1.3) * node.z;
@@ -681,7 +701,7 @@ void main() {
     float spiralMask = smoothstep(0.25, 0.95, spiral) *
                        exp(-vd * 0.95) *
                        smoothstep(0.06, rCore * 0.65, vd);
-    float eyeRing = exp(-pow((vd - rCore * 0.38) * 8.5, 2.0));
+    float eyeRing = exp(-(((vd - rCore * 0.38) * 8.5) * ((vd - rCore * 0.38) * 8.5)));
     float lockFlash = uVortexLockGlint * exp(-vd * vd * 6.0);
     vec3 vortexFoam = vec3(0.68, 0.78, 0.86) * spiralMask * 0.38 * strength;
     vortexFoam += vec3(0.95, 1.02, 1.12) * eyeRing * 0.32 * strength;
@@ -695,7 +715,7 @@ void main() {
 
   // Match scene exponential atmospheric fog so water blends into background colonnade
   float camDist = length(cameraPosition - vWorldPos);
-  float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+  float fogFactor = 1.0 - exp(-((camDist * uFogDensity) * (camDist * uFogDensity)));
   color = mix(color, uFogColor, clamp(fogFactor, 0.0, 0.95));
 
   // Smooth alpha fade only on outermost 1.5% edge to eliminate hard pixel stair-step
@@ -715,6 +735,9 @@ export function createWaterMaterial(
   envMap: THREE.Texture,
 ): THREE.ShaderMaterial {
   const uniforms: WaterUniforms = {
+    uGlowCount: { value: 0 },
+    uGlowPos: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+    uGlowColor: { value: Array.from({ length: 6 }, () => new THREE.Color()) },
     uWaveTex: { value: waveTex },
     uWavePrevTex: { value: wavePrevTex },
     uWaveMix: { value: 1 },

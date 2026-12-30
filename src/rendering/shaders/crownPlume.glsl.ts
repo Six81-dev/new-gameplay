@@ -157,7 +157,7 @@ void main() {
 
   // Scene atmospheric fog
   float camDist = length(cameraPosition - vWorldPos);
-  float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+  float fogFactor = 1.0 - exp(-((camDist * uFogDensity) * (camDist * uFogDensity)));
   litColor = mix(litColor, uFogColor, clamp(fogFactor, 0.0, 0.95));
 
   // Refraction already contains the background, so the body can be nearly opaque

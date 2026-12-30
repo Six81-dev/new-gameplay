@@ -1,169 +1,93 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
-    />
-    <meta name="theme-color" content="#0c0e12" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c0e12'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23c69a5c' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='11' fill='none' stroke='%23e4be82' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='3.5' fill='%23e4be82'/%3E%3C/svg%3E"
-    />
-    <title>ANTINODE — Hydraulic Wave-Alchemy</title>
+    <title>ANTINODE</title>
+    <meta name="claude:search" content="Start screen for two 3D water games in a stone pool under open sky. Great Bell: raise swells to throw glowing toys up, chain them with lightning and melt bells to cast one enormous bell. Defend the pool: the original wave-timing game with bronze hammers, enemy machines and a boss. Two large picture panels, each with a play button." />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d1430" />
+    <script>
+      // Practice links from before the start screen existed go straight to the original game
+      if (new URLSearchParams(location.search).has('wave')) location.replace('./defend.html' + location.search);
+    </script>
     <style>
-      :root {
-        --safe-top: env(safe-area-inset-top, 0px);
-        --safe-right: env(safe-area-inset-right, 0px);
-        --safe-bottom: env(safe-area-inset-bottom, 0px);
-        --safe-left: env(safe-area-inset-left, 0px);
-        --bronze: #c69a5c;
-        --bronze-bright: #e4be82;
-        --bronze-dim: #7a5c32;
-        --ivory: #e8e1d3;
-        --obsidian-glass: rgba(14, 17, 22, 0.42);
-      }
-
-      html,
-      body,
-      #app {
-        position: fixed;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        margin: 0;
-        padding: 0;
-        overflow: hidden;
-        background: #0c0e12;
-        color: var(--ivory);
-        font-family: 'Georgia', 'Times New Roman', serif;
-        touch-action: none;
-        user-select: none;
-        -webkit-user-select: none;
-        -webkit-touch-callout: none;
-        -webkit-tap-highlight-color: transparent;
-        overscroll-behavior: none;
-      }
-
-      #game-canvas {
-        display: block;
-        position: fixed;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        touch-action: none;
-        outline: none;
-      }
-
-      .antinode-letterbox {
-        --w: 0;
-        position: fixed;
-        inset: 0;
-        z-index: 9;
-        pointer-events: none;
-      }
-      .antinode-letterbox::before,
-      .antinode-letterbox::after {
-        content: '';
-        position: absolute;
-        left: 0;
-        right: 0;
-        height: 9vh;
-        background: #07080a;
-      }
-      .antinode-letterbox::before {
-        top: 0;
-        transform: translateY(calc((var(--w) - 1) * 100%));
-      }
-      .antinode-letterbox::after {
-        bottom: 0;
-        transform: translateY(calc((1 - var(--w)) * 100%));
-      }
-
-      #hud-root {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        z-index: 10;
-      }
-
-      #loading-curtain {
-        position: fixed;
-        inset: 0;
-        z-index: 50;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        background: radial-gradient(circle at 50% 42%, #1d222b 0%, #0b0d11 72%);
-        color: var(--ivory);
-        transition: opacity 0.55s ease, visibility 0.55s ease;
-      }
-
-      #loading-curtain.hidden {
-        opacity: 0;
-        visibility: hidden;
-        pointer-events: none;
-      }
-
-      .loading-title {
-        font-size: clamp(2rem, 5.5vw, 3.6rem);
-        letter-spacing: 0.34em;
-        font-weight: 400;
-        color: #ebe2cf;
-        margin: 0 0 12px 0;
-        text-indent: 0.34em;
-      }
-
-      .loading-sub {
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-        font-size: 0.72rem;
-        letter-spacing: 0.24em;
-        text-transform: uppercase;
-        color: rgba(198, 154, 92, 0.85);
-        margin-bottom: 26px;
-      }
-
-      .loading-bar {
-        width: min(240px, 60vw);
-        height: 2px;
-        background: rgba(255, 255, 255, 0.12);
-        overflow: hidden;
-        position: relative;
-      }
-
-      .loading-bar-fill {
-        position: absolute;
-        inset: 0;
-        width: 45%;
-        background: linear-gradient(90deg, transparent, var(--bronze-bright), transparent);
-        animation: antinode-shimmer 1.25s ease-in-out infinite;
-      }
-
-      @keyframes antinode-shimmer {
-        0% {
-          transform: translateX(-110%);
-        }
-        100% {
-          transform: translateX(230%);
-        }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: #0d1430; color: #fff1e0; font: 17px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+      main { min-height: 100dvh; display: grid; grid-template-rows: minmax(400px, 1.75fr) minmax(210px, 1fr); }
+      a { position: relative; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; overflow: hidden; isolation: isolate; color: inherit; text-decoration: none; padding: 24px calc(env(safe-area-inset-right, 0px) + 22px) 24px calc(env(safe-area-inset-left, 0px) + 22px); }
+      a + a { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 22px); border-top: 3px solid #ffb43a; }
+      img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; }
+      a::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(transparent 42%, #0a1030e0 88%); }
+      h1 { position: absolute; z-index: 1; margin: 0; top: calc(env(safe-area-inset-top, 0px) + 18px); left: calc(env(safe-area-inset-left, 0px) + 22px); font-size: 17px; font-weight: 600; text-shadow: 0 1px 10px #000a; pointer-events: none; }
+      h2 { margin: 0; font-size: 44px; line-height: 1.02; font-weight: 800; text-shadow: 0 2px 20px #0009; }
+      a + a h2 { font-size: 28px; }
+      p { margin: 8px 0 16px; max-width: 34ch; text-shadow: 0 1px 10px #000c; }
+      a + a p { margin-bottom: 12px; font-size: 16px; }
+      b { display: grid; place-items: center; min-height: 52px; padding: 0 30px; border-radius: 26px; background: #ffb43a; color: #2a1605; font-size: 19px; }
+      a + a b { min-height: 44px; padding: 0 22px; background: #0d1430b0; color: #fff1e0; border: 2px solid #ffe3b8; font-size: 17px; }
+      a:active b { transform: scale(0.97); }
+      a:focus-visible { outline: 4px solid #fff1e0; outline-offset: -6px; }
+      iframe { position: fixed; inset: 0; z-index: 10; width: 100%; height: 100%; border: 0; background: #0d1430; }
+      @media (min-aspect-ratio: 1/1) {
+        main { grid-template: 100dvh / 1.75fr 1fr; }
+        img { object-position: 50% 62%; }
+        a + a { border-top: 0; border-left: 3px solid #ffb43a; }
+        a, a + a { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 26px); }
       }
     </style>
   </head>
   <body>
-    <div id="app">
-      <canvas id="game-canvas" aria-label="ANTINODE Pantheon Hydraulic Observatory"></canvas>
-      <div id="hud-root"></div>
-      <div id="loading-curtain">
-        <h1 class="loading-title">ANTINODE</h1>
-        <div class="loading-sub" id="loading-status">Casting Bronze &amp; Calibrating Optics</div>
-        <div class="loading-bar"><div class="loading-bar-fill"></div></div>
-      </div>
-    </div>
-    <script type="module" src="/src/main.ts"></script>
+    <h1>ANTINODE</h1>
+    <main>
+      <a href="./launch.html">
+        <img src="./great-bell.jpg" alt="" />
+        <h2>Great Bell</h2>
+        <p id="progress">Throw glowing toys up on a swell, chain them with lightning and melt bells to cast a giant one.</p>
+        <b id="go">Play</b>
+      </a>
+      <a href="./defend.html">
+        <img src="./defend.jpg" alt="" />
+        <h2>Defend the pool</h2>
+        <p>The original: time your waves, launch the machines and beat the boss.</p>
+        <b>Play</b>
+      </a>
+    </main>
+    <script>
+      const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+      function refresh() {
+        const run = read('launch-run');
+        const peal = read('launch-peal');
+        const lines = [];
+        const round = run && Number(run.round);
+        if (round >= 5) lines.push('Your great bell is full and waiting to be rung.');
+        else if (round > 0) lines.push(`Your great bell is ${round} of 5 filled.`);
+        if (Array.isArray(peal) && peal.length) lines.push(`You have cast ${peal.length} of 8.`);
+        if (lines.length) document.getElementById('progress').textContent = lines.join(' ');
+        document.getElementById('go').textContent = round > 0 ? 'Continue' : 'Play';
+      }
+      refresh();
+      addEventListener('pageshow', refresh);
+
+      // Shown inside another page, a game opens on top of this one instead of navigating away
+      if (self !== top) {
+        let frame;
+        document.querySelector('main').addEventListener('click', (e) => {
+          const link = e.target.closest('a');
+          if (!link) return;
+          e.preventDefault();
+          frame = document.createElement('iframe');
+          frame.src = link.getAttribute('href');
+          frame.allow = 'autoplay; fullscreen';
+          document.body.append(frame);
+          frame.focus();
+        });
+        addEventListener('message', (e) => {
+          if (!frame || e.source !== frame.contentWindow || e.data !== 'antinode-menu') return;
+          frame.remove();
+          frame = undefined;
+          refresh();
+        });
+      }
+    </script>
   </body>
 </html>
